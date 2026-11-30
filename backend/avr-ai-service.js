@@ -90,7 +90,7 @@ function hashSnapshotBatch(argumentsJson) {
 function fail(status, code, message) {
   throw new AiServiceError(status, code, message);
 }
-function bounded(value, max, label, required = false) {
+function bounded(value, max, label, required = false, { preserveLineEndings = false } = {}) {
   if (value == null && !required) return "";
   if (
     typeof value !== "string" ||
@@ -99,7 +99,7 @@ function bounded(value, max, label, required = false) {
     (required && !value.trim())
   )
     fail(400, "invalid_canvas_request", `${label} is invalid.`);
-  return value.replace(/\r\n?/g, "\n");
+  return preserveLineEndings ? value : value.replace(/\r\n?/g, "\n");
 }
 function filename(value, extension) {
   const name = bounded(value, 96, "filename", true);
@@ -193,7 +193,7 @@ function normalizeRequest(raw) {
         project.guideName || "project Code Description.md",
         /\.md$/i,
       ),
-      source: bounded(project.source, 64 * 1024, "current source"),
+      source: bounded(project.source, 64 * 1024, "current source", false, { preserveLineEndings: project.contract === V3_CONTRACT }),
       guide: bounded(project.guide, 128 * 1024, "current description"),
       guideLocale: bounded(
         project.guideLocale,
@@ -246,6 +246,8 @@ function normalizeSiteWorkspace(raw) {
   }
   return {
     controls, openPanels: strings(raw.openPanels, 4, 32, "panel"),
+    currentFile: bounded(raw.currentFile, 512, "current filename"),
+    guideFile: bounded(raw.guideFile, 512, "Description filename"),
     projects: (Array.isArray(raw.projects) ? raw.projects : []).slice(0, 256).map(project => ({
       id: bounded(project?.id, 128, "project ID", true), title: bounded(project?.title, 384, "project name", true),
     })),

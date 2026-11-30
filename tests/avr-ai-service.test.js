@@ -405,6 +405,37 @@ test("compact source checksums use actual UTF-8 bytes, bounded batches and no do
   assert.deepEqual(result.references, []);
 });
 
+test("imported C observations match original bytes across repeated excerpts with mixed line endings", async () => {
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  const first = "// свет\rapply();\n";
+  const second = "// свет\napply();\r\n";
+  const source = first + "\r\n" + second;
+  const normalized = "// свет\napply();\n";
+  const record = { selector: { match: "apply" }, text_ref: digest(normalized), sha256: digest(second) };
+  const check = { status: "not_checked", scope: null, sha256: null };
+  const model = {
+    consistency_checks: { task_matches_model: check, code_matches_model: check }, format: 2,
+    project: { name: "led", microcontroller: "ATtiny1624", package: "SOIC-14" },
+    blocks: [{ id: "indicator", title: "Indication", fragments: [{ id: "led", title: "LED" }] }], shared: [],
+    code: { observed_sha256: digest(source), texts: { [record.text_ref]: normalized }, objects: [
+      { id: "apply", kind: "region", observed: { state: "added", candidates: [record] } },
+    ] },
+  };
+  const request = { ...input(), history: [], message: "Record the current source.", dialogueVersion: 2,
+    canvas: { ...canvas(), markdown: numberedV3Task },
+    currentProject: { contract: "uartdebug-project/v3", instanceId: "led", id: "led", title: "led", sourceName: "led.c", source } };
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }), fetch: async (_url, init) => {
+    assert.equal(JSON.parse(JSON.parse(init.body).input.at(-1).content).currentProject.source, source);
+    return response(envelope({ ...clarify(), canvas: { markdown: numberedV3Task, locale: "en", annotations: [],
+      modelYaml: JSON.stringify(model), dialogue: [], acknowledged: [], generationScope: [] } }));
+  } });
+  assert.equal((await s.processChat(request)).canvas.modelYaml, JSON.stringify(model));
+  record.sha256 = digest(first);
+  assert.equal((await s.processChat(request)).canvas.modelYaml, JSON.stringify(model));
+  record.sha256 = record.text_ref;
+  await assert.rejects(s.processChat(request), /match the observed bytes/);
+});
+
 test("UartDebug3 validation gives bounded model paths to automatic repair and terminal service errors", async () => {
   const markdown = [
     numberedV3Task, "```text", "AI-1 : Technical decision.", "Set PA3 high as a GPIO output.", "```", "+: ", "",

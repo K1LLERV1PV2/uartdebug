@@ -31,6 +31,33 @@ const REQUIRED = {
 const COMMON = "id kind purpose user_name origins references depends_on code_refs replaces_ref";
 const CODE_KINDS = new Set(["function", "isr", "declaration", "define", "include", "pragma", "region", "other"]);
 
+function sourceSnapshotMatcher(source) {
+  if (!source.includes("\r"))
+    return (text, record) => record.sha256 === record.text_ref && source.includes(text);
+
+  const normalized = source.replace(/\r\n?/g, "\n");
+  const offsets = new Uint32Array(normalized.length + 1);
+  for (let pos = 0; pos < normalized.length; pos++) {
+    const raw = offsets[pos];
+    offsets[pos + 1] = raw + (source[raw] === "\r" && source[raw + 1] === "\n" ? 2 : 1);
+  }
+  const matched = new Set();
+  return (text, record) => {
+    const key = record.text_ref + record.sha256;
+    if (matched.has(key)) return true;
+    // Identical normalized excerpts may use different original line endings.
+    for (let pos = normalized.indexOf(text); pos >= 0; pos = normalized.indexOf(text, pos + 1)) {
+      const original = source.slice(offsets[pos], offsets[pos + text.length]);
+      if (hash(original) === record.sha256) {
+        matched.add(key);
+        return true;
+      }
+      if (!text.length) break;
+    }
+    return false;
+  };
+}
+
 function validateCompactModel(model, { invalid, matchesHeading, tasks, proposal, previous, source, sourceHash, checkPins,
   generationScope = [], pendingQuestions = [] }) {
   const ids = new Map();
@@ -219,13 +246,13 @@ function validateCompactModel(model, { invalid, matchesHeading, tasks, proposal,
       if (typeof value !== "string" || value.includes("\r") || hash(value) !== key)
         invalid("code.texts", "must match the normalized UTF-8 snapshot text checksums");
   }
+  const matchesSource = sourceSnapshotMatcher(source);
   function snapshot(record, path, current = false) {
     allowed(record, "selector text_ref sha256", path);
     if (!isText(record.selector?.match) || !HASH.test(record.sha256) || !Object.hasOwn(model.code.texts || {}, record.text_ref))
       invalid(path, "requires a structural selector, a stored text reference and original checksum");
     if (record.selector.parent_ref) ref(record.selector.parent_ref, "code", path + ".selector.parent_ref");
-    if (current && (!source || !source.replace(/\r\n?/g, "\n").includes(model.code.texts[record.text_ref]) ||
-        (!source.includes("\r") && record.sha256 !== record.text_ref)))
+    if (current && (!source || !matchesSource(model.code.texts[record.text_ref], record)))
       invalid(path, "must match the observed bytes of the supplied C source");
   }
   if (!source && model.code.objects.length && (!previous || !isDeepStrictEqual(previous.code, model.code)))
