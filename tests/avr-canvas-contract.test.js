@@ -124,6 +124,51 @@ test("UartDebug3 accepts every documented model element kind and separate code-o
   assert.equal(validate().action, "generate");
 });
 
+test("compact models expand groups, typed origins and evidence while proposals stay separate from generation", () => {
+  const markdown = "# blink\nMicrocontroller: ATtiny1624; Package: SOIC-14\n\n## 1 Indicator\n### 1.1 LED\nTurn on the LED.";
+  const checks = { status: "not_checked", scope: null, sha256: null };
+  const model = {
+    consistency_checks: { task_matches_model: checks, code_matches_model: checks }, format: 2,
+    project: { name: "blink", microcontroller: "ATtiny1624", package: "SOIC-14" },
+    blocks: [{ id: "indicator", title: "Indicator", fragments: [{ id: "led", title: "LED",
+      solution: { status: "proposed", elements: [{ group: "register", defaults: { references: ["ev_port"], resource_ref: "port_a" },
+        items: [{ id: "drive", name: "PORTA.OUTSET", operation: "write", value: 8 }] }] } }] }],
+    shared: [{ kind: "resource", id: "port_a", status: "approved", origins: "task:led", peripheral: "PORT", instance: "PORTA" }], sources: { port: { path: "Hardware_References/PORT.md" } },
+    evidence: { ev_port: { source_ref: "port", locator: "Output latch" } },
+    code: { objects: [], observed_sha256: null },
+  };
+  const opts = options("analyze", { projectV3: true, compactModel: true, structuredDialogue: true,
+    conversation: true, dialogueVersion: 2, canvas: canvas({ markdown, dialogue: [] }) });
+  const response = {
+    action: "clarify", message: "Please select a GPIO.", project: null,
+    canvas: { markdown, locale: "en", annotations: [], acknowledged: [], dialogue: [], generationScope: [], modelYaml: JSON.stringify(model) },
+  };
+  const accepted = validateCanvasOutput(response, opts);
+  assert.equal(accepted.canvas.modelYaml, response.canvas.modelYaml);
+  model.blocks[0].fragments[0].solution.status = "approved";
+  response.canvas.modelYaml = JSON.stringify(model);
+  assert.throws(() => validateCanvasOutput(response, opts), /agreed task decision/);
+  const agreed = { id: "AI-1", kind: "decision", anchor: { title: "LED", level: 3, parents: ["Indicator"], number: "1.1" },
+    message: "Use PA3.", options: [], choice: null, answer: "" };
+  const raw = generation();
+  raw.project.version = "";
+  raw.project.source.content = "#include <xc.h>\nint main(void) { while (1) {} }\n";
+  raw.canvas = { ...response.canvas, modelYaml: null };
+  const generate = () => {
+    raw.project.resources.content = JSON.stringify(model);
+    return validateCanvasOutput(raw, { ...opts, operation: "generate", canvas: { ...opts.canvas, dialogue: [agreed], modelYaml: accepted.canvas.modelYaml } });
+  };
+  assert.equal(generate().action, "generate");
+  model.blocks[0].fragments[0].solution.elements[0].defaults.references = ["no_such_evidence"];
+  assert.throws(generate, /appropriate kind/);
+  model.blocks[0].fragments[0].solution.elements[0].defaults.references = ["ev_port"];
+  model.code.texts = { incorrect: "sample" };
+  assert.throws(generate, /snapshot text checksums/);
+  delete model.code.texts;
+  delete model.format;
+  assert.throws(generate, /preserve the existing model format/);
+});
+
 test("UartDebug3 reports precise bounded field paths for model and code errors", () => {
   const cases = [
     ["shared[0].kind", model => { model.shared[0].kind = "private rejected value"; }, "must be one of"],

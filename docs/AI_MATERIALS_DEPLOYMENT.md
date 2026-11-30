@@ -14,7 +14,7 @@ Sergey-Bulanov/UartDebug3 supplies the project rules and AVR references. The mat
 - install.lock: process coordination.
 - uploads: temporary authenticated archives.
 
-The mirror includes `Index/Knowledge.sqlite` as supplied by UartDebug3. The backend opens it read-only and verifies its indexed input hashes against the pinned manifest. AI lookup follows indexed references and reads the ordered project rules. Notes, problem ledgers, source scripts, and ordinary target projects are outside its lookup. The website catalog is empty for UartDebug3 revisions without reviewed website templates. App-note examples remain technical references.
+The mirror includes `Index/Knowledge.sqlite` as supplied by UartDebug3. The backend opens it read-only and verifies its indexed input hashes against the pinned manifest. AI lookup follows indexed references and reads the ordered project rules. Authored common solutions omitted from the SQLite index are discoverable through their verified manifest entries. Notes, problem ledgers, source scripts, and ordinary target projects are outside its lookup. The website catalog is empty for UartDebug3 revisions without reviewed website templates. App-note examples remain technical references.
 
 ## Automatic updates
 

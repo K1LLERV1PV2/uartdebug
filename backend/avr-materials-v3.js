@@ -117,9 +117,12 @@ function loadV3Materials({ root, manifest, read, document, deriveDevices }) {
   const paths = new Set([
     ...initialRules.map(rule => rule.path), "Index/README.md", "Index/Catalog.yaml", ...index.documentPaths,
     ...Object.keys(manifest.files).filter(file => file.startsWith("Rules/") && /\.md$/i.test(file)),
+    ...Object.keys(manifest.files).filter(file =>
+      file.startsWith("Common_Solutions/") && /\.md$/i.test(file) && readable(file)),
   ]);
   return {
     id: "uartdebug3-materials", initialRules, initialKnowledge: [], documents: [...paths].map(document),
+    modelFormat: /^\|\s*`format`\s*\|[^\n]*`2`/m.test(initialRules.find(rule => rule.path === "Rules/03_YAML_Format.md").text) ? 2 : 1,
     devices, deviceHeaders: HEADER_PATHS, indexTopics: index.topics, corpus: { documents: [] },
     reviewedFacts: { facts: [] }, dfpRegisters: null, localDocuments: [], referenceCatalog: [],
     sourceManifest: { index: INDEX_PATH, sha256: manifest.files[INDEX_PATH].sha256, indexedTopics: index.topics.length },

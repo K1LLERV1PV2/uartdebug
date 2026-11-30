@@ -128,7 +128,37 @@ document.addEventListener("DOMContentLoaded", function () {
   updateReceiveButtonState();
   updateConnectionStatus(false);
   checkWebSerialSupport();
+  const settings = window.UartDebugTerminalNavigation?.consume();
+  if (settings) applyTerminalNavigation(settings);
 });
+
+function applyTerminalNavigation(settings) {
+  for (const name of ["baudRate", "dataBits", "stopBits", "parity"]) {
+    if (settings[name] === undefined) continue;
+    const select = document.getElementById(name);
+    select.value = String(settings[name]);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  for (const name of ["rxView", "txMode", "rxMode"]) {
+    if (settings[name] === undefined) continue;
+    const radio = Array.from(document.getElementsByName(name)).find(item => item.value === settings[name]);
+    if (!radio || radio.checked) continue;
+    radio.checked = true;
+    radio.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  if (settings.timestamps !== undefined) timestampCheckbox.checked = settings.timestamps;
+  if (settings.autoScroll !== undefined) autoScrollCheckbox.checked = settings.autoScroll;
+
+  const focus = settings.focus ?? (settings.parity || settings.dataBits || settings.stopBits ? "settings" :
+    settings.baudRate ? "baudRate" : "connect");
+  if (focus === "connect") {
+    connectBtn.focus();
+  } else if (focus === "baudRate") {
+    document.getElementById("baudRate").nextElementSibling.querySelector(".custom-select-trigger").focus();
+  } else {
+    openSettings(focus === "settings" ? "modalBaudRate" : focus);
+  }
+}
 
 /**
  * Initialize DOM element references
@@ -217,7 +247,7 @@ function initializeEventListeners() {
   // Settings modal
   document
     .getElementById("settingsBtn")
-    .addEventListener("click", openSettings);
+    .addEventListener("click", () => openSettings());
   document
     .getElementById("modalCloseBtn")
     .addEventListener("click", closeSettings);
@@ -1593,7 +1623,7 @@ function downloadOscilloscopeImage() {
 /**
  * Open settings modal
  */
-function openSettings() {
+function openSettings(focusId = "modalBaudRate") {
   const modal = document.getElementById("settingsModal");
 
   // Sync settings with main controls
@@ -1609,7 +1639,7 @@ function openSettings() {
   trigger?.setAttribute("aria-expanded", "true");
   window.UartDebugControls.openModal(modal, {
     trigger,
-    focusTarget: () => modalBaudRate?.nextElementSibling?.querySelector(".custom-select-trigger")
+    focusTarget: () => document.getElementById(focusId)?.nextElementSibling?.querySelector(".custom-select-trigger")
       || document.getElementById("modalCloseBtn"),
     onClose: closeSettings,
   });

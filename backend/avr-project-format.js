@@ -356,7 +356,8 @@
     if (!Array.isArray(value) || value.length > 100 || bytes(JSON.stringify(value)) > 128 * 1024) invalid();
     const ids = new Set();
     return value.map(record => {
-      const { id, kind, anchor, message, options, answer = "", choice = null, submitted = false } = record || {};
+      const { id, kind, anchor, message, options, answer = "", choice = null, submitted = false, chatOrigin } = record || {};
+      const validOriginId = key => typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(key);
       if (typeof id !== "string" || !/^AI-[1-9][0-9]{0,11}$/.test(id) || ids.has(id) ||
           !["question", "requirement", "decision", "note", "next"].includes(kind) ||
           !anchor || ![0, 2, 3, 4].includes(anchor.level) ||
@@ -368,7 +369,8 @@
           (["requirement", "decision", "note"].includes(kind) && options.length) ||
           options.some(option => !validText(option, 1120, false)) ||
           (choice !== null && (!Number.isInteger(choice) || choice < 0 || choice >= options.length)) ||
-          !validText(answer, 12000) || typeof submitted !== "boolean") invalid();
+          !validText(answer, 12000) || (record.draft !== undefined && !validText(record.draft, 8192)) || typeof submitted !== "boolean" ||
+          (chatOrigin !== undefined && (!validOriginId(chatOrigin?.threadId) || !validOriginId(chatOrigin.messageId)))) invalid();
       ids.add(id);
       const clean = text => text.replace(/\r\n?/g, "\n");
       const heading = {
@@ -376,7 +378,9 @@
         ...(anchor.parents !== undefined ? { parents: anchor.parents.map(clean) } : {}),
       };
       return { id, kind, anchor: heading, message: clean(message), options: options.map(clean),
-        answer: clean(choice === null ? answer : options[choice]), choice, submitted };
+        answer: clean(choice === null ? answer : options[choice]), choice, submitted,
+        ...(!submitted && record.draft ? { draft: clean(record.draft) } : {}),
+        ...(chatOrigin ? { chatOrigin: { threadId: chatOrigin.threadId, messageId: chatOrigin.messageId } } : {}) };
     });
   }
 

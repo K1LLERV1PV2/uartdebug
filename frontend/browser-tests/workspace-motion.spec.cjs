@@ -59,7 +59,7 @@ async function filledWorkspace(page, index, width = 1543) {
   await expect(page.locator(".CodeMirror")).toHaveCount(3);
   // Seed after beforeunload has saved the old controller's in-memory state.
   await page.addInitScript(() => {
-    const state = JSON.parse(localStorage.getItem("ud_avr_programming_state_v7") || "null");
+    const state = JSON.parse(localStorage.getItem("ud_avr_programming_state_v8") || "null");
     if (!state) return;
     const currentProject = Object.values(state.miniProjects).find(project => project.files.source === state.current);
     if (!currentProject) return;
@@ -72,7 +72,7 @@ async function filledWorkspace(page, index, width = 1543) {
           createdAt: 2, status: "complete" },
       ],
     };
-    localStorage.setItem("ud_avr_programming_state_v7", JSON.stringify(state));
+    localStorage.setItem("ud_avr_programming_state_v8", JSON.stringify(state));
   });
   // Installation can focus an editor; restore the intended layout afterwards.
   await page.evaluate(index => {
@@ -495,10 +495,10 @@ for (const width of [900, 1024, 1543, 1920]) {
     await page.goto("/avr", { waitUntil: "load" });
     await page.waitForFunction(() => document.querySelectorAll("#mcuSelect option").length > 1);
     await page.evaluate(() => document.fonts.ready);
-    await expect(page.locator(".avr-overview-row > .avr-overview-viewport")).toHaveCount(3);
+    await expect(page.locator(".avr-overview-row > .avr-overview-viewport")).toHaveCount(4);
     await expect(page.locator(".hardware-flow > .hardware-step")).toHaveCount(4);
-    await expect(page.locator("#avrActionsPanelViewport .avr-action-card").filter({ has: page.locator("#filesOpenBtn") })).toContainText("Projects");
-    await expect(page.locator("#avrActionsPanelViewport .avr-action-card").filter({ has: page.locator("#notificationsBtn") })).toContainText("Notifications");
+    await expect(page.locator(".avr-overview-row .avr-action-card").filter({ has: page.locator("#filesOpenBtn") })).toContainText("Projects");
+    await expect(page.locator(".avr-overview-row .avr-action-card").filter({ has: page.locator("#notificationsBtn") })).toContainText("Notifications");
     await expect(page.locator(".hardware-step-caption, .hardware-step-detail, #chipStatusText")).toHaveCount(0);
     await expect(page.locator("#detectChipBtn > svg")).toHaveCount(0);
     await expect(page.locator("#detectChipBtn [data-detect-hover]")).toHaveText("Click to detect the chip");
@@ -535,12 +535,11 @@ for (const width of [900, 1024, 1543, 1920]) {
             row: rect(document.querySelector(".avr-overview-row")),
             workspace: rect(document.getElementById("projectWorkspaceStage")),
             hardware: rect(viewport), panel: rect(panel),
-            actionPanel: rect(document.getElementById("avrActionsPanelViewport")),
-            actionGrid: rect(document.querySelector("#avrActionsPanelViewport > .avr-action-panel")),
+            actionPanel: rect(document.getElementById("avrNotificationsViewport")),
             account: rect(document.getElementById("avrAccountPanelViewport")),
             controls: ["#detectChipBtn", ".hardware-step--port > .hardware-field", "#mcuSelect + .custom-select .custom-select-trigger",
               "#projectPackageSelect + .custom-select .custom-select-trigger"].map(field),
-            actions: [...document.querySelectorAll("#avrActionsPanelViewport .avr-action-card")].map(card => ({
+            actions: [...document.querySelectorAll(".avr-overview-row .avr-action-card")].map(card => ({
               ...rect(card),
               trigger: rect(card.querySelector(".avr-panel-trigger")),
             })),
@@ -554,12 +553,12 @@ for (const width of [900, 1024, 1543, 1920]) {
             overflow: document.documentElement.scrollWidth > innerWidth,
           };
         });
-        const { hardware, panel, actionPanel, actionGrid, account } = geometry;
+        const { hardware, panel, actionPanel, account } = geometry;
         expect(geometry.singleOwner, "the hardware frame must have one viewport owner, without nested viewport animations").toBe(true);
         expect(geometry.row.x, "the header must share the workspace's left edge").toBeCloseTo(geometry.workspace.x, 1);
         expect(geometry.row.x + geometry.row.width, "the header must share the workspace's right edge")
           .toBeCloseTo(geometry.workspace.x + geometry.workspace.width, 1);
-        expect(hardware.x).toBeCloseTo(geometry.row.x, 1);
+        expect(geometry.actions[0].x).toBeCloseTo(geometry.row.x, 1);
         expect(account.x + account.width).toBeCloseTo(geometry.workspace.x + geometry.workspace.width, 1);
         expect(panel.x).toBeCloseTo(hardware.x, 1);
         expect(panel.width).toBeCloseTo(hardware.width, 1);
@@ -570,7 +569,7 @@ for (const width of [900, 1024, 1543, 1920]) {
         expect(geometry.controls).toHaveLength(4);
         expect(geometry.actions).toHaveLength(2);
         const controls = [...geometry.controls, ...geometry.actions];
-        for (const [frame, items] of [[hardware, geometry.controls], [actionGrid, geometry.actions]]) {
+        for (const [frame, items] of [[hardware, geometry.controls], [geometry.row, geometry.actions]]) {
           for (const control of items) {
             expect(control.width, "each field and utility must keep a usable hit or readout area").toBeGreaterThanOrEqual(36);
             expect(control.x).toBeGreaterThanOrEqual(frame.x);
@@ -606,9 +605,8 @@ for (const width of [900, 1024, 1543, 1920]) {
             .toBeGreaterThanOrEqual(8);
         }
         const [projects, notifications] = geometry.actions;
-        const lastField = geometry.controls[3];
-        expect(projects.x, "project actions remain outside the four-stage sequence").toBeGreaterThan(lastField.x + lastField.width);
-        expect(notifications.x - projects.x - projects.width).toBeCloseTo(8, 1);
+        expect(hardware.x - projects.x - projects.width).toBeCloseTo(8, 1);
+        expect(notifications.x - hardware.x - hardware.width).toBeCloseTo(8, 1);
         for (const [index, left] of controls.entries()) for (const right of controls.slice(index + 1)) {
           const overlap = Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x) > 0.5 &&
             Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y) > 0.5;
@@ -635,7 +633,7 @@ test("the guide edits directly, persists after reload and accepts code heading n
   for (const id of ["documentationEditToggle", "projectGenerateCodeBtn", "projectDescribeCodeBtn"]) {
     await expect(page.locator("#" + id)).toHaveCount(0);
   }
-  await expect(page.locator(".panel-action-lobe")).toHaveCount(3);
+  await expect(page.locator(".panel-action-lobe")).toHaveCount(2);
   await expect(page.locator("#projectDocumentationPane button, #projectDocumentationPane .panel-action-lobe")).toHaveCount(0);
   const guide = page.locator("#projectDocumentationScroll .CodeMirror");
   await expect(guide).toBeVisible();

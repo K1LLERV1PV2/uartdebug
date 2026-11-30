@@ -289,23 +289,6 @@ test("rejects a delayed canvas result after a user edit", () => {
   assert.equal(hooks.assertProjectAiInstructionIsFresh({ canvas: { revision: 5 } }), 5);
 });
 
-test("infers language again after a manual specification edit while preserving its target", () => {
-  const hooks = loadAvrFrontendFunctionHooks([
-    "getProjectInstructionSnapshot", "updateProjectInstructionFromUser",
-    "setCanvas(value) { projectInstructionDocument = normalizeProjectInstructionDocument(value); }",
-  ]);
-  hooks.setCanvas({ schemaVersion: 2, revision: 6, markdown: "Мигать", locale: "ru",
-    target: { mcu: "attiny1624", packageName: "SOIC-14" },
-    annotations: [{ id: "q1", kind: "question", anchor: { quote: "Мигать", line: 1 },
-      message: "Как часто?", status: "resolved", answer: "1 секунда" }] });
-  hooks.updateProjectInstructionFromUser("Blink the LED", { schemaVersion: 1, lines: ["human"], updatedAt: 123 });
-  const canvas = hooks.getProjectInstructionSnapshot();
-  assert.equal(canvas.locale, "");
-  assert.equal(canvas.revision, 7);
-  assert.equal(canvas.target.packageName, "SOIC-14");
-  assert.equal(canvas.annotations.length, 0);
-});
-
 function loadCanvasLifecycleHooks(storage = new Map(), options = {}) {
   const { document } = parseHTML('<html><body></body></html>');
   const hooks = loadAvrFrontendFunctionHooks([
@@ -317,7 +300,7 @@ function loadCanvasLifecycleHooks(storage = new Map(), options = {}) {
     "migrateLegacyProjectAiAccountSnapshot", "initializeProjectAiAccountWorkspace", "saveProjectAiAccountWorkspace",
     "resetProjectAiAccountWorkspaceRuntime", "restoreProjectAiLocalDirtyState", "restoreProjectAiAccountSyncState",
     "getPublicMiniProjectInstance", "getVisibleWorkspaceFileNames", "migrateLooseFilesToProjects", "getEmptyProjectAiAccountWorkspace", "isHiddenMiniProjectFile",
-    "getProjectAiRequestPayload", "assertProjectAiUpdateIsFresh",
+    "getProjectAiRequestPayload", "assertProjectAiUpdateIsFresh", "applyProjectInstructionMarkdown",
     "getProjectChatContext", "saveProjectConversation", "hasMeaningfulProjectAiLocalWorkspace", "saveCanvasTarget",
     "requireWorkspaceOwnership", "saveProjectAiWorkspaceRecovery",
     "assertProjectAiInstructionIsFresh", "canvasScope() { return projectInstructionScopeEpoch; }",
@@ -327,11 +310,11 @@ function loadCanvasLifecycleHooks(storage = new Map(), options = {}) {
         scheduleMarkdownLivePreview = updateEditorFileWatermark = () => {};
     }`,
     `editCanvas(markdown) {
-      updateProjectInstructionFromUser(markdown, createMarkdownAuthorship(markdown, "human"));
+      projectInstructionDocument = normalizeProjectInstructionDocument({ ...projectInstructionDocument, revision: projectInstructionDocument.revision + 1, markdown });
       persistProjectInstruction({ immediate: true, recover: true });
     }`,
     `queueCanvas(markdown) {
-      updateProjectInstructionFromUser(markdown, createMarkdownAuthorship(markdown, "human"));
+      projectInstructionDocument = normalizeProjectInstructionDocument({ ...projectInstructionDocument, revision: projectInstructionDocument.revision + 1, markdown });
       persistProjectInstruction({ recover: true });
     }`,
     `confirm(value) { showSiteConfirm = typeof value === "function" ? value : async () => value; }`,
@@ -1639,7 +1622,8 @@ test("places project chat in the left pane and project browsing in a shared moda
   const source = fs.readFileSync(path.join(__dirname, "../public/AVR-Programming.js"), "utf8");
   const { document } = parseHTML(html);
   assert.ok(document.getElementById("projectInstructionEditor"));
-  assert.equal(document.querySelectorAll("#projectCanvasForm button[type=submit]").length, 1);
+  assert.equal(document.getElementById("projectCanvasRunBtn"), null);
+  assert.ok(document.getElementById("projectInstructionEditor").hasAttribute("readonly"));
   assert.ok(document.getElementById("projectPackageSelect"));
   for (const id of ["projectChatThread", "projectChatInput", "projectChatSendBtn", "projectChatCompactLabel"]) {
     assert.ok(document.querySelector(`.outliner #${id}`), id);
@@ -1651,7 +1635,7 @@ test("places project chat in the left pane and project browsing in a shared moda
   assert.equal(document.getElementById("projectChatCompactBtn"), null);
   assert.ok(document.querySelector("#filesModal.ui-modal #fileList"));
   assert.equal(document.querySelector(".outliner #fileList"), null);
-  assert.ok(document.querySelector("#avrActionsPanelViewport #filesOpenBtn"));
+  assert.ok(document.querySelector("#avrProjectsViewport #filesOpenBtn"));
   assert.equal(document.getElementById("filesOpenBtn").getAttribute("aria-controls"), "filesModal");
   for (const id of ["projectAiHistory", "projectAiPrompt", "projectAiChatsBtn", "projectAiChatResizer"]) {
     assert.equal(document.getElementById(id), null, id);
@@ -2088,7 +2072,7 @@ test("keeps Google AI account controls in an accessible account modal", () => {
   );
 
   const headerStart = html.indexOf('id="projectAiHeader"');
-  const headerEnd = html.indexOf('id="projectCanvasForm"', headerStart);
+  const headerEnd = html.indexOf('id="projectInstructionTitle"', headerStart);
   const accountModalStart = html.indexOf('id="projectAiAccountModal"');
   const accountModalEnd = html.indexOf('id="siteDialog"', accountModalStart);
   assert.ok(headerStart >= 0 && headerEnd > headerStart);
@@ -2250,15 +2234,10 @@ test("unlimited Google account shows its entitlement without hiding or disabling
   assert.equal(accountButton.disabled, false);
   assert.equal(accountButton.getAttribute("aria-haspopup"), "dialog");
   const credits = document.getElementById("projectAiCredits");
-  const button = document.getElementById("projectCanvasRunBtn");
   assert.equal(credits.textContent, "Unlimited AI Credits");
   assert.equal(credits.title, "Unlimited AI Credits");
   assert.equal(credits.hidden, false);
   assert.equal(document.getElementById("projectAiAuthSession").hidden, false);
-  hooks.setProjectAiFormBusy(true);
-  assert.equal(button.disabled, true, "Request concurrency protection remains");
-  hooks.setProjectAiFormBusy(false);
-  assert.equal(button.disabled, false);
   hooks.renderProjectAiAuthSession({ ...session, quota: { granted: 100, remaining: 1 } });
   assert.equal(credits.textContent, "1 AI Credit remaining");
   hooks.renderProjectAiAuthSession({ ...session, user: { emailMasked: "t***@example.com" } });
@@ -2795,26 +2774,23 @@ test("separates the ordered hardware controls from project and notification card
     assert.ok(document.getElementById("avrAccountPanelViewport").contains(document.getElementById(id)));
   }
   assert.deepEqual(Array.from(document.querySelector(".avr-overview-row").children, el => el.id),
-    ["avrDevicePanelViewport", "avrActionsPanelViewport", "avrAccountPanelViewport"]);
-  assert.equal(document.querySelectorAll(".avr-overview-row > .avr-overview-viewport").length, 3);
+    ["avrProjectsViewport", "avrDevicePanelViewport", "avrNotificationsViewport", "avrAccountPanelViewport"]);
+  assert.equal(document.querySelectorAll(".avr-overview-row > .avr-overview-viewport").length, 4);
   assert.equal(document.querySelector("#projectCanvasForm select"), null);
   assert.equal(document.getElementById("moreOptionsBtn"), null);
   assert.equal(document.getElementById("canvasUpdiSection"), null);
   assert.equal(code.querySelector("#editorCollapseBtn"), null);
   const notifications = document.querySelector("[data-notifications-open]");
   assert.ok(notifications, "the notification history must have a reachable control");
-  const actions = document.querySelector("#avrActionsPanelViewport > .avr-action-panel");
-  assert.ok(actions);
-  assert.equal(actions.classList.contains("ui-panel"), false, "the action grid has no shared frame");
   const projects = document.getElementById("filesOpenBtn");
-  const cards = Array.from(actions.querySelectorAll(":scope > .avr-action-card.ui-panel"));
+  const cards = Array.from(document.querySelectorAll(".avr-overview-row .avr-action-card.ui-panel"));
   assert.equal(cards.length, 2);
   assert.ok(cards[0].contains(projects), "projects have an independent card surface");
   assert.ok(cards[1].contains(notifications), "notifications have an independent card surface");
   for (const trigger of [projects, notifications, document.getElementById("projectAiAccountBtn")]) {
     assert.ok(trigger.classList.contains("avr-panel-trigger"));
   }
-  assert.equal(hardware.contains(actions), false);
+  assert.ok(cards.every(card => !hardware.contains(card)));
   assert.match(cards[0].textContent, /Projects/);
   assert.match(cards[1].textContent, /Notifications/);
   assert.equal(notifications.getAttribute("aria-controls"), "notificationModal");
@@ -3217,7 +3193,7 @@ test("documentation uses one live Markdown surface without deferred actions or e
   assert.ok(guide.querySelector("#projectDocumentationEditor"));
   assert.equal(guide.querySelector("button, .ui-panel-header, .panel-action-lobe"), null);
   assert.equal(guide.classList.contains("panel-action-host"), false);
-  assert.equal(document.querySelectorAll(".panel-action-lobe").length, 3);
+  assert.equal(document.querySelectorAll(".panel-action-lobe").length, 2);
   assert.doesNotMatch(source, /documentationEditMode|setDocumentationEditMode|refreshDocumentationControls|documentationEditToggle/);
 });
 
@@ -3320,7 +3296,6 @@ test("review sends an empty specification without requiring target selectors", a
   assert.equal(sent.mcu,"");
   assert.equal(sent.packageName,"");
   assert.match(hooks.getProjectInstructionSnapshot().markdown,/What should the project do/);
-  assert.equal(document.getElementById("projectCanvasRunBtn").disabled,false);
   assert.equal(document.getElementById("projectGenerateCodeBtn"),null);
   assert.equal(document.getElementById("projectDescribeCodeBtn"),null);
 });
@@ -3888,7 +3863,8 @@ test("device-panel snap animates its three viewports and inherits target visibil
   const { document } = parseHTML(`<html><body><section id="avrDeviceSection">
     <div class="avr-overview-row">
       <div class="avr-overview-viewport avr-device-panel-viewport" id="avrDevicePanelViewport"><section id="avrTargetPanelViewport"></section></div>
-      <div class="avr-overview-viewport" id="avrActionsPanelViewport"></div>
+      <div class="avr-overview-viewport" id="avrProjectsViewport"></div>
+      <div class="avr-overview-viewport" id="avrNotificationsViewport"></div>
       <div class="avr-overview-viewport avr-account-panel-viewport" id="avrAccountPanelViewport"></div>
     </div>
     <div id="devicePanelToggle"></div>
@@ -4129,7 +4105,7 @@ test("uses a full-width three-stage draggable device-panel separator", () => {
   assert.match(source, /DEVICE_PANEL_DRAG_THRESHOLD\s*=\s*48/);
   assert.match(source, /function getAdjacentDevicePanelState\(state, direction\)/);
   assert.match(source, /window\.UartDebugControls\.bindPanelResizer\(handle/);
-  assert.match(html, /aria-controls="avrDevicePanelViewport avrActionsPanelViewport avrAccountPanelViewport"/);
+  assert.match(html, /aria-controls="avrProjectsViewport avrDevicePanelViewport avrNotificationsViewport avrAccountPanelViewport"/);
   assert.doesNotMatch(css, /\.avr-target-panel-viewport/);
   assert.match(source, /if \(collapsed\) panel\.setAttribute\("inert", ""\)/);
   assert.match(source, /restoreDevicePanelState\(\)/);
@@ -4659,6 +4635,34 @@ test("failed canonical-key migration retains the legacy workspace unchanged", ()
   assert.equal(storage.get(legacyKey), raw);
   assert.equal(storage.has(canonicalKey), false);
   assert.ok(hooks.notifications().some(item => item.key === "workspace-save"));
+});
+
+test("proposal models persist in an unassigned draft and as one hidden project file after creation", () => {
+  const storage = new Map();
+  const { hooks } = loadCanvasLifecycleHooks(storage);
+  hooks.prepare();
+  const markdown = "# Tick\nMicrocontroller: ATtiny1624; Package: SOIC-14\n";
+  const yaml = "format: 2\nproject: { name: Tick }\n";
+  hooks.applyProjectInstructionMarkdown(markdown, { modelYaml: yaml });
+  hooks.persistState();
+  assert.equal(hooks.getProjectAiRequestPayload().canvas.modelYaml, yaml);
+  const draftReload = loadCanvasLifecycleHooks(storage).hooks;
+  draftReload.loadState();
+  assert.equal(draftReload.getProjectAiAccountFilesSnapshot({ captureLive: false }).draftCanvas.modelYaml, yaml);
+  const project = hooks.createEmptyProject();
+  hooks.applyProjectInstructionMarkdown(markdown, { modelYaml: yaml });
+  const request = hooks.getProjectAiRequestPayload();
+  assert.equal(request.currentProject.instanceId, project.instanceId);
+  assert.equal(request.currentProject.contract, "uartdebug-project/v3");
+  assert.equal(request.currentProject.specification.name, "Tick.yaml");
+  assert.equal(request.currentProject.specification.content, yaml);
+  assert.equal(request.canvas.modelYaml, undefined);
+  hooks.persistState();
+  const saved = loadCanvasLifecycleHooks(storage).hooks;
+  saved.loadState();
+  const restored = saved.getPublicMiniProjectInstance(project.instanceId);
+  assert.equal(restored.files.find(file => file.role === "specification").content, yaml);
+  assert.equal(restored.canvas.modelYaml, undefined);
 });
 
 test("version six migrates the draft and selected project while fencing stale local writes", () => {

@@ -342,3 +342,26 @@ function walkNodes(node) {
     ...(Array.isArray(node.children) ? node.children.flatMap(walkNodes) : []),
   ];
 }
+
+test("raw and fenced drawings become inert images with their original source ranges", () => {
+  const { document } = parseHTML('<main id="target"></main>');
+  const target = document.querySelector("#target");
+  const svg = '<svg viewBox="0 0 20 10">\n<title>Pin map</title>\n\n<rect width="20" height="10"/>\n</svg>';
+  const markdown = ["# Wiring", "", svg, "", "```svg", svg, "```", "", "Following paragraph."].join("\n");
+  renderInto(target, markdown, { allowImages: true });
+  const images = [...target.querySelectorAll("img.ud-markdown-diagram")];
+  assert.equal(images.length, 2);
+  assert.ok(images.every(image => image.getAttribute("alt") === "Pin map"));
+  for (const image of images) {
+    const original = markdown.slice(Number(image.dataset.sourceStart), Number(image.dataset.sourceEnd));
+    assert.ok(original.includes(svg));
+    assert.ok(decodeURIComponent(image.getAttribute("src")).includes('xmlns="http://www.w3.org/2000/svg"'));
+  }
+  assert.equal(target.querySelector("svg"), null);
+  assert.ok(target.textContent.endsWith("Following paragraph."));
+  const nested = '<?xml version="1.0"?>\n<svg viewBox="0 0 20 10">\n<svg width="10"><rect/></svg>\n</svg>';
+  assert.deepEqual(parse(nested).children.map(node => node.type), ["svgDiagram"]);
+  renderInto(target, nested, { allowImages: true });
+  assert.equal(target.textContent, "");
+  assert.ok(target.querySelector("img.ud-markdown-diagram"));
+});

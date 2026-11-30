@@ -1295,13 +1295,13 @@ body.terminal-page .terminal-connect-hover {
   transform: translateY(6px);
 }
 
-body.terminal-page .terminal-connect-btn:hover:not(:disabled)
+body.terminal-page .terminal-connect-btn:is(:hover, :focus-visible):not(:disabled)
   .terminal-connect-default {
   opacity: 0;
   transform: translateY(-6px);
 }
 
-body.terminal-page .terminal-connect-btn:hover:not(:disabled)
+body.terminal-page .terminal-connect-btn:is(:hover, :focus-visible):not(:disabled)
   .terminal-connect-hover {
   opacity: 1;
   transform: translateY(0);

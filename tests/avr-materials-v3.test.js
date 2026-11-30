@@ -31,6 +31,8 @@ function fixture(t) {
     "Index/Catalog.yaml": "format: AVR.global.index/0.2\n",
     "Index/README.md": "# Index\n",
     [gpio]: "# GPIO\n\nSet the output latch before DIRSET.\n",
+    "Common_Solutions/Timing/Timing_Solutions.md": "# Timing\n\nPulse timing guidance.\n",
+    "Common_Solutions/tmp.c": "int temporary;\n",
     "Hardware_References/unindexed.md": "# Not selected by the index\n",
   });
   const index = new DatabaseSync(path.join(f.root, INDEX_PATH));
@@ -87,6 +89,8 @@ test("UartDebug3 uses its pinned index and device headers without disclosing ord
   assert.equal(registers.documentId, "Software_References/Device_Headers/iotn1624.h");
   assert.match(registers.results[0].text, /PORTB_DIRSET/);
   assert.equal((await lookup({ operation: "read", documentId: privateTarget })).ok, false);
+  assert.match((await lookup({ operation: "read", documentId: "Common_Solutions/Timing/Timing_Solutions.md" })).results[0].text, /Pulse timing/);
+  assert.equal((await lookup({ operation: "read", documentId: "Common_Solutions/tmp.c" })).ok, false);
   assert.equal((await lookup({ operation: "read", documentId: "resource/Project_One" })).ok, false);
   assert.equal(prepareProjectCatalog(f).projects, 0);
   assert.deepEqual(createProjectCatalog(f).listProjects(), []);

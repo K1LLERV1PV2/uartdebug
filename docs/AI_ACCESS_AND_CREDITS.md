@@ -108,7 +108,7 @@ continuity. The current browser synchronizes one complete schema-3 project
 snapshot through the existing account route named `files`. It includes C source,
 hidden resource YAML, descriptions and translations, assets, logical filenames,
 groups, selection and project metadata. Each project keeps its own schema-2
-canvas with requirements, language, MCU/package, inline questions/answers and
+canvas with requirements, language, MCU/package, structured chat questions and answers, and
 authorship. The unfinished `draftCanvas` is stored in this same snapshot.
 
 Older `files` schema-2 and standalone `instruction` records are migration input.

@@ -38,7 +38,7 @@ const marks = UartDebugMarkdown.decorations(markdown);
 
 - `parse(markdown)` returns the position-bearing mdast root.
 - `renderInto(target, markdown, options)` replaces the target's children and
-  returns `{ tree, headings }`. Raw HTML is displayed as text. Images are
+  returns `{ tree, headings }`. With images enabled, standalone SVG and `svg` code fences become isolated images. Other raw HTML is displayed as text. Images are
   disabled unless `allowImages` is true. URL callbacks may rewrite a URL or
   return `null` to reject it; unsafe protocols are rejected after callbacks.
   Each callback receives `(url, node, { kind, sourceId })`. `onHeading`

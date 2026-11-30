@@ -104,7 +104,8 @@ test("all editor surfaces inherit the same frame and focus contract for mouse an
     else expect(mouseFocus, `${surface.name}: mouse focus frame`).toEqual(focused);
     await page.keyboard.press("Control+End");
     await page.keyboard.insertText(`\nEdited ${surface.name}`);
-    await expect.poll(() => value(page, surface)).toContain(`Edited ${surface.name}`);
+    if (surface.name === "specification") expect(await value(page, surface)).toBe(markdown);
+    else await expect.poll(() => value(page, surface)).toContain(`Edited ${surface.name}`);
     await expect.poll(() => cm.evaluate(element => element.CodeMirror.getScrollInfo().top)).toBeGreaterThan(100);
     const caret = await cm.evaluate(element => {
       const editor = element.CodeMirror;
@@ -112,7 +113,7 @@ test("all editor surfaces inherit the same frame and focus contract for mouse an
         ? getComputedStyle(editor.getInputField()).caretColor
         : getComputedStyle(element.querySelector(".CodeMirror-cursor")).borderLeftColor;
     });
-    await page.keyboard.press("Shift+Home");
+    await page.keyboard.press(surface.name === "specification" ? "Shift+ArrowUp" : "Shift+Home");
     await expect.poll(() => cm.evaluate(element => element.CodeMirror.getSelection())).not.toBe("");
     if (await cm.evaluate(element => element.CodeMirror.getOption("inputStyle") === "contenteditable")) {
       await expect.poll(() => page.evaluate(() => window.getSelection()?.toString() || "")).not.toBe("");
@@ -167,9 +168,15 @@ test("specification and guide share Markdown typography, options, indentation an
     await keyboardFocusEditor(page, surface);
     await page.keyboard.press("Control+End");
     await page.keyboard.press("Enter");
-    await page.keyboard.press("Tab");
-    await page.keyboard.insertText("indentation-marker");
-    await expect.poll(() => value(page, surface)).toMatch(/\n {2}indentation-marker$/);
+    if (surface.name === "specification") {
+      await page.keyboard.insertText("Typing must not change the document");
+      await page.keyboard.press("Tab");
+      expect(await value(page, surface)).toBe(markdown);
+    } else {
+      await page.keyboard.press("Tab");
+      await page.keyboard.insertText("indentation-marker");
+      await expect.poll(() => value(page, surface)).toMatch(/\n {2}indentation-marker$/);
+    }
     await expect.poll(() => cm.evaluate(element => element.CodeMirror.getScrollInfo().top)).toBeGreaterThan(100);
     await blurEditors(page);
   }
@@ -204,7 +211,8 @@ test("native Markdown fallbacks use the same frame, focus, text and scroll styli
   for (const surface of fallbackSurfaces) {
     await expect(page.locator(`${surface.frame} .CodeMirror`)).toHaveCount(0);
     const input = page.locator(surface.input);
-    await expect(input).toBeEditable();
+    const locked = surface.input === "#projectInstructionEditor";
+    await expect(input).toBeEditable({ editable: !locked });
     if (!base) base = await frameStyle(page, surface);
     else expect(await frameStyle(page, surface)).toEqual(base);
     await input.click();
@@ -220,7 +228,12 @@ test("native Markdown fallbacks use the same frame, focus, text and scroll styli
     else expect(computed).toEqual(textStyle);
     await page.keyboard.press("Control+End");
     await page.keyboard.insertText("\nFallback edit");
-    await expect(input).toHaveValue(/Fallback edit$/);
+    if (locked) {
+      await expect(input).toHaveValue(markdown);
+      await input.hover();
+      await page.mouse.wheel(0, 850);
+    }
+    else await expect(input).toHaveValue(/Fallback edit$/);
     await expect.poll(() => input.evaluate(element => element.scrollTop)).toBeGreaterThan(100);
     await blurEditors(page);
     expect(await frameStyle(page, surface)).toEqual(base);

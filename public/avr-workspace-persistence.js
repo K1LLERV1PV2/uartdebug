@@ -6,8 +6,8 @@
 })(typeof globalThis === "object" ? globalThis : this, function () {
   "use strict";
 
-  const KEY = "ud_avr_programming_state_v7";
-  const LEGACY_KEYS = Object.freeze(["ud_avr_programming_state_v6", "ud_avr_programming_state_v5", "ud_avr_programming_state_v4", "ud_avr_programming_state_v3", "ud_avr_programming_state_v2"]);
+  const KEY = "ud_avr_programming_state_v8";
+  const LEGACY_KEYS = Object.freeze(["ud_avr_programming_state_v7", "ud_avr_programming_state_v6", "ud_avr_programming_state_v5", "ud_avr_programming_state_v4", "ud_avr_programming_state_v3", "ud_avr_programming_state_v2"]);
   const CHECKPOINT_FIELD = "localCheckpoint";
   const validCheckpoint = value => typeof value === "string" && /^[A-Za-z0-9._:-]{1,100}$/.test(value);
 

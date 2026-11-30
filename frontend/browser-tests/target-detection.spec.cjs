@@ -234,7 +234,6 @@ async function readHardwareFlowGeometry(page) {
     };
     return { row: rect(".avr-overview-row"), workspace: rect("#projectWorkspaceStage"),
       hardware: rect("#avrDevicePanelViewport"), panel: rect("#avrTargetPanelViewport"),
-      actions: rect("#avrActionsPanelViewport"), actionGrid: rect("#avrActionsPanelViewport > .avr-action-panel"),
       account: rect("#avrAccountPanelViewport"),
       button: rect("#detectChipBtn"), port: rect(".hardware-step--port > .hardware-field"),
       mcu: rect("#mcuSelect + .custom-select .custom-select-trigger"), package: rect("#projectPackageSelect + .custom-select .custom-select-trigger"),
@@ -246,12 +245,13 @@ async function readHardwareFlowGeometry(page) {
 function expectHardwareFlowGeometry(boxes) {
   expect(boxes.row.left).toBeCloseTo(boxes.workspace.left, 1);
   expect(boxes.row.right).toBeCloseTo(boxes.workspace.right, 1);
-  expect(boxes.hardware.left).toBeCloseTo(boxes.row.left, 1);
+  expect(boxes.projects.left).toBeCloseTo(boxes.row.left, 1);
+  expect(boxes.hardware.left - boxes.projects.right).toBeCloseTo(8, 1);
   expect(boxes.account.right).toBeCloseTo(boxes.workspace.right, 1);
   expect(boxes.panel.left).toBeCloseTo(boxes.hardware.left, 1);
   expect(boxes.panel.right).toBeCloseTo(boxes.hardware.right, 1);
-  expect(boxes.actions.left - boxes.hardware.right).toBeCloseTo(8, 1);
-  expect(boxes.account.left - boxes.actions.right).toBeCloseTo(8, 1);
+  expect(boxes.notifications.left - boxes.hardware.right).toBeCloseTo(8, 1);
+  expect(boxes.account.left - boxes.notifications.right).toBeCloseTo(8, 1);
   expect(boxes.overflow, "hardware state changes must not introduce page overflow").toBe(false);
   const fields = [boxes.button, boxes.port, boxes.mcu, boxes.package];
   for (const [index, field] of fields.entries()) {
@@ -266,13 +266,10 @@ function expectHardwareFlowGeometry(boxes) {
   }
   for (const action of [boxes.projects, boxes.notifications]) {
     expect(action.width).toBeCloseTo(boxes.account.width, 1);
-    expect(action.height).toBeCloseTo(boxes.actions.height, 1);
-    expect(action.left).toBeGreaterThan(boxes.package.right);
-    expect(action.left).toBeGreaterThanOrEqual(boxes.actionGrid.left);
-    expect(action.right).toBeLessThanOrEqual(boxes.actionGrid.right);
-    expect(action.top).toBeCloseTo(boxes.actions.top, 1);
+    expect(action.height).toBeCloseTo(boxes.account.height, 1);
+    expect(action.top).toBeCloseTo(boxes.account.top, 1);
   }
-  expect(boxes.notifications.left - boxes.projects.right).toBeCloseTo(8, 1);
+
 }
 
 async function expectNoHeaderTooltip(page, control) {

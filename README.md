@@ -30,11 +30,11 @@ The repository is under active development. Hardware access requires a browser t
   CommonMark/GFM parser and live-rendering behavior.
 - Work with complete projects in the browser and synchronize the entire workspace after Google sign-in.
 - Import and export project ZIPs containing specifications, source, descriptions, internal resources and assets.
-- Edit image-capable Markdown descriptions beside the code with the same live Markdown editor as the specification. Built-in examples start in English; AI output follows the user's project language. Imported text retains its language.
+- Edit Markdown descriptions beside the code. Specification and Description can display linked, embedded and fenced SVG diagrams. Built-in examples start in English; AI output follows the user's project language. Imported text retains its language.
 - Follow `//# Heading` through `//###### Heading` comment links from C code to matching guide sections.
 - Compile supported tinyAVR projects with Microchip XC8 on the compiler service.
 - Detect a supported chip and flash Intel HEX over UPDI from the browser.
-- Use Chat beside Project Specification, C Code and Code Description in the desktop workspace. Ask questions, review requirements, request code or describe the current program in ordinary language. Specification review displays clarification questions in the Markdown document and saves the answers there. Projects → Empty project starts a blank draft, and an empty specification can also be reviewed.
+- Use Chat beside Project Specification, C Code and Code Description in the desktop workspace. Ask questions, review requirements, request code or describe the current program in ordinary language. Clarifying questions appear in Chat with suggested answers and a custom reply. Request specification edits in Chat. The second pane displays the saved specification read-only. Projects → Empty project starts a blank draft, and an empty specification can also be reviewed.
 - Verify AI-created or updated source with the server-side AVR compiler and let
   the assistant repair compiler errors before returning the project.
 - Keep project conversations alongside the specification and selected MCU/package. Open the project/file list from Projects in the top row. Internal YAML stays hidden from that list and editor, while remaining part of AI requests, saved projects and project ZIPs.
@@ -63,7 +63,7 @@ The old README described the entire project as client-only. That is true for ser
 - Without Google sign-in, projects remain in browser storage. After sign-in, all project specifications, C source, descriptions, hidden resources, assets, conversations, composer drafts and selection state synchronize in one revisioned account snapshot. An unfinished project draft and its conversation are part of that same snapshot. Legacy split saves migrate without overwriting existing project specifications; historical chat rows are not imported into the new conversations.
 - Stale-revision and account-identity checks prevent a delayed AI or synchronization response from replacing newer edits.
 - Compiling sends source and linked project files to the compiler service, which removes temporary build files after the request.
-- Account synchronization does not send the workspace to Google or OpenAI. Sending a chat request sends its message, bounded conversation history, specification and saved answers, selected target and relevant project files to the configured OpenAI Responses API with `store: false`. The Your turn button sends a short chat message in the current task context. The retained explicit canvas operations use the same server boundary and validation.
+- Account synchronization does not send the workspace to Google or OpenAI. Sending a chat request sends its message, bounded conversation history, specification and saved answers, selected target and relevant project files to the configured OpenAI Responses API with `store: false`. Chat also sends the project list, page controls, port status and recent notification summaries so the assistant can find and open items or operate the requested control. The retained explicit canvas operations use the same server boundary and validation.
 - Stopping receipt of a chat response prevents late changes from being applied in the browser. An already started provider request may still finish on the server, and its usage remains accounted for.
 - An optional documentation tool retrieves only registered official Microchip HTML sections when a necessary fact is missing. It uses local excerpts/cache first, limits external retrieval to two sections per operation, and caches fetched references for 30 days. It does not send the canvas to Microchip.
 - When enabled, the Google access layer identifies a signed-in account by Google's verified `sub` claim and a “device” only as a best-effort browser installation. It does not collect or prove a hardware identifier.
@@ -107,7 +107,7 @@ The compiler and AI services bind to loopback by default. nginx is the public sa
 
 New projects use the UartDebug3 repository structure:
 
-1. **Project Specification** — editable project requirements in `Name.md`.
+1. **Project Specification** — project requirements maintained through Chat in `Name.md`.
 2. **C Code** — standalone XC8 source in `Name.c`, with preserved AI/user regions.
 3. **Information Model** — internal `Name.yaml`, hidden from the user file list.
 4. **Code Description** — a separate Markdown description generated from the current C.

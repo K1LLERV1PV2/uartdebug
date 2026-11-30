@@ -2,6 +2,7 @@
 
 const YAML = require("yaml");
 const { createHash } = require("node:crypto");
+const { validateCompactModel } = require("./avr-compact-model");
 const projectFormat = require("./avr-project-format");
 const { PROJECT_STAGES } = require("./avr-project-policy");
 const MAX_CANVAS_BYTES = 128 * 1024;
@@ -70,6 +71,14 @@ const TASK_DIALOGUE_OUTPUT_SCHEMA = object({
         options: { type: "array", maxItems: 4, items: text(280, 1) },
       }),
     },
+  })),
+});
+const CHAT_DIALOGUE_OUTPUT_SCHEMA = object({
+  ...TASK_DIALOGUE_OUTPUT_SCHEMA.properties,
+  canvas: nullable(object({
+    ...TASK_DIALOGUE_OUTPUT_SCHEMA.properties.canvas.anyOf[0].properties,
+    modelYaml: nullable(text(128 * 1024, 1)),
+    generationScope: { type: "array", maxItems: 100, items: text(96, 1) },
   })),
 });
 
@@ -311,7 +320,7 @@ function normalizeTaskDialogue(value) {
   catch { fail("The task discussion is invalid or exceeds its size limit."); }
 }
 
-function applyTaskDialogue(raw, acknowledged, input, operation, markdown, message) {
+function applyTaskDialogue(raw, acknowledged, input, operation, markdown, message, chatQuestions) {
   const existing = input.dialogue ?? [];
   if (operation !== "analyze" && (raw.length || acknowledged.length)) fail("Only a task edit may change discussion blocks.", true);
   if (existing.length + raw.filter(record => !record.replaces).length > MAX_ANNOTATIONS)
@@ -319,9 +328,10 @@ function applyTaskDialogue(raw, acknowledged, input, operation, markdown, messag
   const byId = new Map(existing.map(record => [record.id, record]));
   const resolved = new Set(acknowledged);
   const handoff = message?.trim() === "Your turn.";
+  const explicitReply = chatQuestions && /^(AI-[1-9]\d*):\s/u.exec(message || "")?.[1];
   for (const id of resolved) {
     const record = byId.get(id);
-    if (!record || record.submitted || !["question", "next"].includes(record.kind) ||
+    if (!record || (explicitReply && explicitReply !== id) || record.submitted || !["question", "next"].includes(record.kind) ||
         (!record.answer.trim() && (!message?.trim() || handoff))) {
       fail("Acknowledge only an open question that the user answered in the task or their latest chat message.", true);
     }
@@ -372,9 +382,11 @@ function applyTaskDialogue(raw, acknowledged, input, operation, markdown, messag
   const openNextSteps = existing.filter(record => record.kind === "next" && !record.submitted && !resolved.has(record.id)).length;
   const addedNextSteps = appended.filter(record => record.kind === "next").length;
   if (addedNextSteps && openNextSteps + addedNextSteps > 1) fail("Reuse the existing open next-step question.", true);
+  if (chatQuestions && appended.filter(record => ["question", "next"].includes(record.kind)).length > 1)
+    fail("Present one current clarification at a time in the chat.", true);
   if (operation === "generate") {
     const step = existing.findLast(record => record.kind === "next" && !record.submitted);
-    if (handoff && step?.choice > 0) {
+    if ((handoff || explicitReply && explicitReply === step?.id) && step?.choice > 0) {
       fail("The user's current next-step choice asks to add a task block or pause. Continue that choice without generating code.", true);
     }
     if (step?.answer.trim() && (step.choice == null || step.choice === 0)) resolved.add(step.id);
@@ -410,6 +422,7 @@ function normalizeCanvas(input) {
       ? normalizeLocale(input.locale)
       : "",
     annotations: normalizeAnnotations(input.annotations ?? [], markdown),
+    ...(input.modelYaml != null ? { modelYaml: boundedText(input.modelYaml, "canvas.modelYaml", MAX_CANVAS_BYTES, { empty: false }) } : {}),
     ...(input.dialogue !== undefined ? { dialogue: normalizeTaskDialogue(input.dialogue) } : {}),
   };
   if (input.target != null) {
@@ -633,13 +646,21 @@ const V3_CODE_OBJECT_KINDS = [
   "function", "isr", "declaration", "define", "include", "pragma", "region", "other",
 ];
 
-function validateV3Model(content, { identity, markdown, source, device, mcu, packageName, dialogue = [] }) {
+function validateV3Model(content, { identity, markdown, source, device, mcu, packageName, dialogue = [],
+  proposal = false, previousModel = "", compactModel = false, generationScope = [] }) {
   const model = parseResourceMapping(content);
   const invalid = (path, reason) => {
     const error = new CanvasContractError(`Model ${path} ${reason}.`, true);
     error.modelPath = path;
     throw error;
   };
+  const compact = model.format === 2;
+  const previous = previousModel.trim() ? parseResourceMapping(previousModel) : null;
+  if (Object.hasOwn(model, "format") && !compact) invalid("format", "must be the supported model version 2");
+  if (previous && (previous.format === 2) !== compact) invalid("format", "must preserve the existing model format");
+  if (!previous && compactModel && !compact) invalid("format", "must be 2 for a new information model");
+  if (!compact && proposal) invalid("format", "requires a version 2 model for a proposal update");
+  if (!compact && generationScope.length) invalid("format", "requires a compact information model for scoped generation");
   for (const key of ["consistency_checks", "project", "code"]) {
     if (!isObject(model[key])) invalid(key, "must be a mapping");
   }
@@ -647,7 +668,11 @@ function validateV3Model(content, { identity, markdown, source, device, mcu, pac
     if (!Array.isArray(model[key])) invalid(key, "must be a list");
   }
   if (!Array.isArray(model.code.objects)) invalid("code.objects", "must be a list");
-  if (Object.keys(model).join(",") !== "consistency_checks,project,blocks,shared,code") {
+  if (compact) {
+    const sections = ["consistency_checks", "format", "project", "blocks", "shared", "sources", "evidence", "code"];
+    if (Object.keys(model)[0] !== "consistency_checks" || Object.keys(model).some(key => !sections.includes(key)))
+      invalid("format", "requires consistency_checks first and only documented model sections");
+  } else if (Object.keys(model).join(",") !== "consistency_checks,project,blocks,shared,code") {
     fail("Use the UartDebug3 consistency_checks, project, blocks, shared and code sections.", true);
   }
   const project = model.project;
@@ -664,13 +689,13 @@ function validateV3Model(content, { identity, markdown, source, device, mcu, pac
   const headingsByLine = new Map(headings.map(heading => [heading.line, heading]));
   const repliesByLine = new Map(projectFormat.v3Dialogue(markdown).map(reply => [reply.startLine, reply]));
   const approvedLines = new Set();
-  let pendingQuestion = false;
+  const pendingQuestions = [];
   for (const record of dialogue) {
     if (record.kind !== "decision" && record.kind !== "question") continue;
     const heading = record.anchor?.level ? projectFormat.findV3TaskHeading(headings, record.anchor) : null;
     if (record.kind === "decision" && heading?.level === 3) approvedLines.add(heading.line);
     if (record.kind === "question" && !record.submitted && !record.answer?.trim() && (!record.anchor?.level || heading))
-      pendingQuestion = true;
+      pendingQuestions.push(heading);
   }
   let task;
   let fragment;
@@ -685,14 +710,16 @@ function validateV3Model(content, { identity, markdown, source, device, mcu, pac
       task.fragments.push(fragment);
     }
     const reply = repliesByLine.get(line);
+    if (reply && (!reply.valid || reply.marker === "?:" || reply.answered))
+      pendingQuestions.push(fragment?.heading || task?.heading || null);
     if (fragment && reply?.valid && reply.marker === "+:" && !reply.answered &&
         !/^(?:Техническое решение|Technical decision|Technical solution)\.?\s*$/iu.test(reply.text)) {
       fragment.agreed = true;
     }
   }
-  if (!tasks.length || tasks.some(task => !task.fragments.length || task.fragments.some(fragment => !fragment.agreed)) ||
-      pendingQuestion ||
-      [...repliesByLine.values()].some(reply => !reply.valid || reply.marker === "?:" || reply.answered)) {
+  if (!proposal && !generationScope.length && (!tasks.length || tasks.some(task => !task.fragments.length || task.fragments.some(fragment => !fragment.agreed)) ||
+      pendingQuestions.length ||
+      [...repliesByLine.values()].some(reply => !reply.valid || reply.marker === "?:" || reply.answered))) {
     fail("Resolve and record the technical decisions for every task fragment before generation.", true);
   }
   if (model.blocks.length !== tasks.length) invalid("blocks", "must match the number of approved task blocks");
@@ -703,6 +730,11 @@ function validateV3Model(content, { identity, markdown, source, device, mcu, pac
     (heading.number === heading.expected && title === heading.title) ||
     (!!heading.legacyTitle && title === heading.legacyTitle) ||
     (!consecutiveNumbers && title === heading.rawTitle);
+  if (compact) {
+    validateCompactModel(model, { invalid, matchesHeading, tasks, proposal, previous, source, sourceHash, generationScope, pendingQuestions,
+      checkPins: pins => validateHardwarePins(pins, device, packageName) });
+    return;
+  }
   const identify = (value, kind, path) => {
     if (!isObject(value)) invalid(path, "must be a mapping");
     if (typeof value.id !== "string" || !/^[a-z][a-z0-9_]*$/.test(value.id))
@@ -1069,7 +1101,8 @@ function validateSource(
 }
 
 function validateCanvasOutput(raw, options = {}) {
-  assertSchema(raw, options.structuredDialogue ? TASK_DIALOGUE_OUTPUT_SCHEMA :
+  assertSchema(raw, options.structuredDialogue && options.dialogueVersion === 2 ? CHAT_DIALOGUE_OUTPUT_SCHEMA :
+    options.structuredDialogue ? TASK_DIALOGUE_OUTPUT_SCHEMA :
     options.conversation ? CHAT_OUTPUT_SCHEMA : CANVAS_OUTPUT_SCHEMA);
   if (options.conversation) {
     boundedText(raw.message, "message", 32 * 1024, { generated: true });
@@ -1118,8 +1151,28 @@ function validateCanvasOutput(raw, options = {}) {
     }
   }
   const dialogue = options.structuredDialogue
-    ? applyTaskDialogue(raw.canvas.dialogue, raw.canvas.acknowledged, input, operation, markdown, options.message)
+    ? applyTaskDialogue(raw.canvas.dialogue, raw.canvas.acknowledged, input, operation, markdown, options.message, options.dialogueVersion === 2)
     : input.dialogue;
+  const previousModel = options.currentProject?.specification?.content || input.modelYaml || "";
+  const modelYaml = raw.canvas.modelYaml;
+  if (options.dialogueVersion === 2 && options.structuredDialogue && options.projectV3 && options.compactModel &&
+      operation === "analyze" && modelYaml == null && projectFormat.v3ProjectIdentity(markdown) && projectFormat.v3ProjectTarget(markdown) &&
+      ((!previousModel && markdown !== input.markdown) ||
+       (raw.canvas.dialogue.some(record => record.kind === "decision") && (!previousModel || parseResourceMapping(previousModel).format === 2))))
+    fail("Save the named project's initial information model and update its proposal when recording an agreed technical decision.", true);
+  if (raw.canvas.generationScope?.length && (operation !== "generate" || !options.projectV3))
+    fail("A generation scope belongs only to UartDebug3 code generation.", true);
+  if (modelYaml != null) {
+    if (operation !== "analyze" || !options.projectV3)
+      fail("Only a task discussion for a UartDebug3 project can update its proposal model.", true);
+    const identity = projectFormat.v3ProjectIdentity(markdown);
+    const header = projectFormat.v3ProjectTarget(markdown);
+    if (!identity || !header || (options.mcu && options.mcu.toLowerCase() !== header.mcu.toLowerCase()) ||
+        (options.packageName && options.packageName.toLowerCase() !== header.packageName.toLowerCase()))
+      fail("Record the agreed project name, microcontroller and package before writing its proposal model.", true);
+    validateV3Model(modelYaml, { ...options, identity, markdown, dialogue, mcu: header.mcu,
+      packageName: header.packageName, source: options.currentProject?.source || "", previousModel, proposal: true });
+  }
   const remarks = operation === "analyze"
     ? taskDialogue ? validateV3TaskDialogue(markdown, input.markdown) : validateRemarkLocale(markdown, input, locale)
     : [];
@@ -1201,7 +1254,8 @@ function validateCanvasOutput(raw, options = {}) {
           fail("Record the exact selected microcontroller and package in the task header.", true);
         }
         if (/\r/.test(project.source.content)) fail("Use LF line endings in generated C so its checked bytes remain stable.", true);
-        validateV3Model(project.resources.content, { ...options, identity, markdown, dialogue, source: project.source.content });
+        validateV3Model(project.resources.content, { ...options, identity, markdown, dialogue, source: project.source.content,
+          previousModel, generationScope: raw.canvas.generationScope });
       } else resources = parseProjectResources(project.resources.content, options);
       validateSource(
         project.source.content,
@@ -1248,6 +1302,7 @@ function validateCanvasOutput(raw, options = {}) {
       markdown,
       locale,
       annotations: [],
+      ...(modelYaml != null ? { modelYaml } : {}),
       ...(dialogue !== undefined ? { dialogue } : {}),
       ...(input.target ? { target: input.target } : {}),
     },
@@ -1258,6 +1313,7 @@ module.exports = {
   CANVAS_OUTPUT_SCHEMA,
   CHAT_OUTPUT_SCHEMA,
   TASK_DIALOGUE_OUTPUT_SCHEMA,
+  CHAT_DIALOGUE_OUTPUT_SCHEMA,
   CanvasContractError,
   normalizeCanvas,
   validateCanvasOutput,
