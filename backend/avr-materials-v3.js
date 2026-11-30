@@ -25,7 +25,7 @@ const REFERENCE_ROOTS = new Set([
 ]);
 
 function readable(file) {
-  return REFERENCE_ROOTS.has(file.split("/")[0]) && /\.(?:md|ya?ml|json|c|h|svg)$/i.test(file) &&
+  return (file === "Index/Catalog.yaml" || REFERENCE_ROOTS.has(file.split("/")[0])) && /\.(?:md|ya?ml|json|c|h|svg)$/i.test(file) &&
     !/(?:^|\/)Problems(?: Ver\.[^/]*)?(?: \([^/]+\))?\.md$/i.test(file);
 }
 
@@ -66,7 +66,8 @@ function loadIndex(root, files) {
     for (const row of rows("SELECT item_id, path, selector_kind, selector FROM locations ORDER BY item_id, path, selector_kind, selector")) {
       const entry = entries.get(row.item_id);
       if (!entry || !inputs.has(row.path) || !LOCATION_KINDS.has(row.selector_kind) ||
-          typeof row.selector !== "string" || row.selector.length > 1000) {
+          typeof row.selector !== "string" || row.selector.length > 1000 ||
+          (row.selector_kind === "file" ? row.selector !== "" : !row.selector.trim())) {
         throw Error("The UartDebug3 index contains an invalid or unpinned document location.");
       }
       if (!readable(row.path)) continue;

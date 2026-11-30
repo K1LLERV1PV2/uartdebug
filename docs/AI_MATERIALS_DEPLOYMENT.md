@@ -14,7 +14,7 @@ Sergey-Bulanov/UartDebug3 supplies the project rules and AVR references. The mat
 - install.lock: process coordination.
 - uploads: temporary authenticated archives.
 
-The mirror includes `Index/Knowledge.sqlite` as supplied by UartDebug3. The backend opens it read-only and verifies its indexed input hashes against the pinned manifest. AI lookup follows indexed references and reads the ordered project rules. Authored common solutions omitted from the SQLite index are discoverable through their verified manifest entries. Notes, problem ledgers, source scripts, and ordinary target projects are outside its lookup. The website catalog is empty for UartDebug3 revisions without reviewed website templates. App-note examples remain technical references.
+The mirror includes `Index/Knowledge.sqlite` as supplied by UartDebug3. The backend opens it read-only and verifies its indexed input hashes against the pinned manifest. AI lookup follows indexed references, including correction records in `Index/Catalog.yaml`, and reads the ordered project rules. Authored common solutions omitted from the SQLite index are discoverable through their verified manifest entries. Notes, problem ledgers, source scripts, and ordinary target projects are outside its lookup. The website catalog is empty for UartDebug3 revisions without reviewed website templates. App-note examples remain technical references.
 
 ## Automatic updates
 
@@ -23,6 +23,8 @@ Install `.github/workflows/sync-ai-materials.yml` on UartDebug3 main to enable a
 The receiver verifies GitHub's RSA signature, issuer, audience, immutable repository/owner IDs, private visibility, main branch, workflow reference and SHA, event, runner and expiry. It checks archive SHA-256 and authenticated commit, rejects unsafe paths, links, duplicates and incomplete rules, then invokes the backend materials validator. Repository scripts are never executed.
 
 Before activation, the installer runs `verify-materials.js <repository> --prepare-catalog` under the materials receiver identity. It validates the materials and writes the website catalog atomically beside the mirror, bound to the exact manifest and commit. An empty catalog is valid. The AI service reads the prepared artifact.
+
+For UartDebug3 it also follows every available indexed heading, YAML path and file reference, including topic catalogs and content continuations. Returned byte ranges must match the pinned files. An unreadable reference prevents activation and reports its topic and source location. Duplicate references are checked once. These checks use local source data and make no model or network requests.
 
 Installation is serialized across processes and changes current atomically. A watermark outside immutable manifests rejects late workflows, including after a previously installed commit is reactivated. Failed validation retains the active release. Existing AI calls keep their pinned root; later calls use the new release without restart.
 

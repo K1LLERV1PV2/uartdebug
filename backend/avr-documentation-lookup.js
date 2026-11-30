@@ -24,7 +24,7 @@ const LOOKUP_TOOL = {
     properties: {
       operation: { type: "string", enum: ["catalog", "search", "read", "registers", "external"], description: "catalog browses documents and sections; search finds local PDF and repository candidates; read retrieves up to three PDF pages or 12000 UTF-8 bytes of repository text with nextSectionId; registers finds DFP definitions; external requests an official HTML section." },
       documentId: { type: "string", description: "Local document id from the catalog, or empty for a search across ALL documents. Only an unrestricted search with empty documentId and sectionId satisfies the local-first external-lookup requirement." },
-      sectionId: { type: "string", description: "Local section id for catalog/read, module name for registers, or empty. Catalog without a section lists top-level sections." },
+      sectionId: { type: "string", description: "Local section id for catalog/read, module name for registers, or empty. Catalog without a section lists top-level sections. Indexed topic locations have their own nextSectionId: continue them with catalog and that topic's documentId. For read text continuation use the result file's documentId and the top-level nextSectionId." },
       page: { type: "integer", minimum: 0, description: "One-based PDF page for read; 0 starts at the chosen section. Use nextPage to continue PDFs. Methodology and original colleague documents use page=0 and nextSectionId instead; results cite source line ranges." },
       url: {
         type: "string",
