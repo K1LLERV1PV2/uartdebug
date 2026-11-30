@@ -1145,3 +1145,65 @@ test("workspace actions read and edit the active Description and open Projects w
   await expect.poll(() => page.locator("#projectDocumentationEditor").inputValue()).toContain("PA0 connects to UPDI");
   expect(requests).toHaveLength(2);
 });
+
+for (const [width, focus] of [[900, "parity"], [1543, "connect"]]) {
+  test("chat configures UART without opening hardware at " + width + " px", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: width === 900 ? 680 : 884 });
+    await page.addInitScript(() => {
+      const serial = new EventTarget();
+      window.portCalls = [];
+      serial.getPorts = async () => [];
+      serial.requestPort = async () => {
+        window.portCalls.push({ request: navigator.userActivation.isActive });
+        return {
+          getInfo: () => ({}),
+          open: async settings => { window.portCalls.push(settings); },
+          readable: new ReadableStream(),
+          writable: new WritableStream({ write() { window.portCalls.push("write"); } }),
+          close: async () => {},
+        };
+      };
+      Object.defineProperty(navigator, "serial", { value: serial, configurable: true });
+    });
+    const options = { baudRate: 57600, dataBits: 7, stopBits: 2, parity: "even", txMode: "hex",
+      rxMode: "hex", autoScroll: false, timestamps: true, focus };
+    await page.route("**/api/avr/ai/chat", async route => {
+      const request = route.request().postDataJSON();
+      await route.fulfill({ json: { ...reply(request, "Opening the UART terminal."),
+        siteAction: { name: "open_uart", projectId: "", value: JSON.stringify(options) } } });
+    });
+    await open(page);
+    await page.locator("#projectChatInput").fill("Set up the UART terminal.");
+    await page.locator("#projectChatInput").press("Enter");
+    await expect(page).toHaveURL(/\/uart$/);
+    const modal = page.locator("#settingsModal");
+    const connect = page.locator("#connectBtn");
+    if (focus === "parity") {
+      await expect(modal).toBeVisible();
+      await expect(modal.getByRole("button", { name: "Parity" })).toBeFocused();
+    } else {
+      await expect(modal).toBeHidden();
+      await expect(connect).toBeFocused();
+    }
+    for (const name of ["baudRate", "dataBits", "stopBits", "parity"]) {
+      await expect(page.locator("#" + name)).toHaveValue(String(options[name]));
+    }
+    await expect(page.locator("input[name=txMode]:checked")).toHaveValue("hex");
+    await expect(page.locator("input[name=rxMode]:checked")).toHaveValue("hex");
+    await expect(page.locator("#timestampCheckbox")).toBeChecked();
+    await expect(page.locator("#autoScrollCheckbox")).not.toBeChecked();
+    expect(await page.evaluate(() => window.portCalls)).toEqual([]);
+    await page.screenshot({ path: testInfo.outputPath("configured-uart-" + width + ".png") });
+    if (focus === "connect") {
+      await connect.press("Enter");
+      await expect(connect).toHaveClass(/connected/);
+      expect(await page.evaluate(() => window.portCalls)).toEqual([
+        { request: true }, { baudRate: 57600, dataBits: 7, stopBits: 2, parity: "even", bufferSize: 4096 },
+      ]);
+    }
+    await page.reload();
+    await expect(modal).toBeHidden();
+    await expect(page.locator("#baudRate")).toHaveValue("115200");
+    expect(await page.evaluate(() => window.portCalls)).toEqual([]);
+  });
+}

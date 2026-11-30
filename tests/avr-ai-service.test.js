@@ -378,6 +378,33 @@ test("chat questions maintain a compact proposal and generate one agreed fragmen
     /preserve existing fragment identifiers/);
 });
 
+test("compact source checksums use actual UTF-8 bytes, bounded batches and no documentation references", async () => {
+  const sent = [];
+  const fixture = "// Линия\r\nreturn 0;\r\n";
+  const batches = [[fixture, ""], Array(33).fill("x"), ["é".repeat(65537)], ["a"]];
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }),
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      const texts = batches[sent.length - 1];
+      if (!texts) return response(envelope(chatReply()));
+      assert.ok(body.tools.some(tool => tool.name === "hash_avr_snapshots"));
+      return response({ ...envelope(null), output: [{ type: "function_call", name: "hash_avr_snapshots",
+        call_id: "snap-" + sent.length, arguments: JSON.stringify({ texts }) }] });
+    } });
+  const result = await s.processChat({ ...input(), message: "Review the current program.", history: [], dialogueVersion: 2 });
+  const outputs = sent.at(-1).input.filter(item => item.type === "function_call_output").map(item => JSON.parse(item.output));
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  assert.deepEqual(outputs[0].hashes, [
+    { sha256: digest(fixture), text_ref: digest(fixture.replaceAll("\r\n", "\n")) },
+    { sha256: digest(""), text_ref: digest("") },
+  ]);
+  assert.deepEqual(outputs.slice(1, 3).map(output => output.code), ["invalid_snapshot_batch", "invalid_snapshot_batch"]);
+  assert.equal(outputs[3].ok, true);
+  assert.ok(!sent.at(-1).tools.some(tool => tool.name === "hash_avr_snapshots"));
+  assert.deepEqual(result.references, []);
+});
+
 test("UartDebug3 validation gives bounded model paths to automatic repair and terminal service errors", async () => {
   const markdown = [
     numberedV3Task, "```text", "AI-1 : Technical decision.", "Set PA3 high as a GPIO output.", "```", "+: ", "",

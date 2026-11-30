@@ -27,6 +27,7 @@ const APP_SHELL_ASSETS = [
   "/terms",
   "/terms.html",
   "/uart",
+  "/uart-navigation.js",
   "/uart.css",
   "/uart.html",
   "/uart.js",

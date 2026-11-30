@@ -59,6 +59,7 @@ function loadAvrFrontendFunctionHooks(functionNames, overrides = {}) {
     TextDecoder,
     TextEncoder,
     AbortController,
+    Event: fakeDocument.defaultView?.Event || Event,
     DOMException,
     URL,
     localStorage: fakeWindow.localStorage,

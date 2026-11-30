@@ -24,13 +24,13 @@ The workspace sends natural-language requests to `POST /api/avr/ai/chat`, with t
 | reply | Conversation answer or question | Message only; no artifact changes |
 | clarify | Specification, clarification or technical proposal | Complete specification, question records and an optional hidden proposal model |
 | generate | Create or update the requested program | Authorized specification, C source and hidden resource YAML |
-| describe | Write or revise the selected project description, including before source code exists | Markdown description |
+| describe | Document the selected project's existing C source | Markdown description |
 
 The browser displays the specification read-only. Request a revision through chat. The upstream rules allow discussion in the task file and accept unambiguous chat replies. The website hosts questions in Chat and shows confirmed requirements and decisions next to their task heading. A question offers contextual options and a custom reply. Sending the answer uses the ordinary chat path and keeps the decision attached to its project. Previously saved review requests keep their original stage restriction on retry.
 
 The version 2 chat contract keeps the selected draft or project's private information model during proposal and agreement. The C implementation is generated upon user instruction. ZIP export includes the actual YAML model and stores structured discussion in `.uartdebug-dialogue.json`. Import restores the project records and the original bytes of a complete reference group.
 
-The assistant can inspect the current workspace and request named `operate_workspace` actions. Searches use current page contents and can jump to a matching location. Standard project, notification and editor controls retain their ordinary handlers, account access and browser permission requirements.
+The assistant can inspect the current workspace and request named `operate_workspace` actions. Searches use current page contents and can jump to a matching location. Ordinary Description edits use `write_description` and work before C exists. Standard project, notification and editor controls retain their ordinary handlers, account access and browser permission requirements.
 
 New and edited functional headings start with their block number, as in `## 1 Inputs`, `### 1.1 Button` and `#### 1.1.1 Debounce`. The project title and workflow headings for continuation or new task input are unnumbered. YAML uses the heading titles without their block numbers. Older tasks with trailing numbers can still be read and compiled.
 
@@ -90,7 +90,7 @@ The desktop browser suite checks these contracts through actual focus, typing, s
 
 ## Validation and storage
 
-The server validates structured output before application. New UartDebug3 YAML uses `format: 2`, begins with `consistency_checks`, and includes `project`, `blocks`, `shared`, optional `sources` and `evidence` registries, and `code`. The validator expands groups and inherited origins, checks references and snapshot text hashes, and reads existing unversioned models in their original format. Duplicate keys, aliases and custom tags are rejected. The adapter checks task identity, target, confirmed decisions, file names and applicable pin assignments. Legacy projects retain their resource and C-region validation. Generated C is compiled with bounded repair attempts. The YAML records semantic checks as pending and compilation is reported separately. Hardware behavior still requires hardware verification.
+The server validates structured output before application. New UartDebug3 YAML uses `format: 2`, begins with `consistency_checks`, and includes `project`, `blocks`, `shared`, optional `sources` and `evidence` registries, and `code`. The validator expands groups and inherited origins, checks typed references and snapshot text hashes, and reads existing unversioned models in their original format. A bounded checksum tool supplies UTF-8 digests for actual C and observed excerpts. Scoped generation checks the selected fragments and their dependencies while preserving other fragments and their existing code snapshots. Duplicate keys, aliases and custom tags are rejected. The adapter checks task identity, target, confirmed decisions, file names and applicable pin assignments. Legacy projects retain their resource and C-region validation. Generated C is compiled with bounded repair attempts. The YAML records semantic checks as pending and compilation is reported separately. Hardware behavior still requires hardware verification.
 
 The browser rejects responses if the account, selected project or chat, specification revision, target or relevant project contents changed during the request. Only validated terminal stage output is merged into the current project; streamed answer text is a provisional preview.
 
