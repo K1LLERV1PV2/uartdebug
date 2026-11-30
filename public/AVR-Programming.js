@@ -7256,8 +7256,8 @@
     return handlers[action.name](target && { ...target, instanceId: id }, action.value);
   }
 
-  async function requestProjectChat({ message, history, signal, onProgress, onCommentary, onMessageDelta, onMessageReset, scope, assistantId, requestSource = "message" }) {
-    const request = { ...getProjectAiRequestPayload(), message, history, requestSource, dialogueVersion: 2 };
+  async function requestProjectChat({ message, history, referenceHistory = [], signal, onProgress, onCommentary, onMessageDelta, onMessageReset, scope, assistantId, requestSource = "message" }) {
+    const request = { ...getProjectAiRequestPayload(), message, history, referenceHistory, requestSource, dialogueVersion: 2 };
     delete request.operation;
     if (requestSource === "message") request.workspace = siteWorkspaceSnapshot(request);
     const explicitReply = /^(AI-[1-9]\d{0,11}):\s*([\s\S]+)$/.exec(message);
@@ -7309,7 +7309,7 @@
       try { await applyProjectAiResponse(data, request, data.stage, scopeEpoch, { allowChat: true }); }
       finally { projectChatApplyingResponse = false; }
       if (data.siteAction && (data.stage !== "chat" || !request.workspace)) throw new Error("Unexpected workspace action.");
-      return { message: data.message, scope: getProjectChatContext(),
+      return { message: data.message, scope: getProjectChatContext(), referenceState: data.referenceState,
         ...(data.siteAction ? { afterSave: () => applySiteAction(data.siteAction, request) } : {}) };
     } finally {
       if (projectAiAuthSession?.mode === "google" && !quotaUpdated && !signal.aborted) {

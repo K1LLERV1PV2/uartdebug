@@ -11,6 +11,7 @@ const APP_SHELL_ASSETS = [
   "/avr-mini-projects.js",
   "/avr-project-chat.js",
   "/avr-project-format.js",
+  "/avr-reference-state.js",
   "/avr-workspace-layout.js",
   "/avr-workspace-persistence.js",
   "/avr.html",

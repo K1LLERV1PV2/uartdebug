@@ -1,9 +1,11 @@
 (function (root, factory) {
   "use strict";
-  const api = factory();
+  const references = typeof module === "object" && module.exports
+    ? require("./avr-reference-state") : root.UartDebugReferenceState;
+  const api = factory(references);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.UartDebugProjectChat = api;
-})(typeof globalThis === "object" ? globalThis : this, function () {
+})(typeof globalThis === "object" ? globalThis : this, function (references) {
   "use strict";
 
   const CONVERSATION_SCHEMA_VERSION = 6;
@@ -52,7 +54,7 @@
   }
 
   function storedMessages(messages) {
-    return messages.map(({ requestSource, parentId, status, work, ...message }) => status === "complete" ? message : { ...message, status });
+    return messages.map(({ requestSource, parentId, status, work, referenceState, ...message }) => status === "complete" ? message : { ...message, status });
   }
 
   function trimWork(work) {
@@ -140,6 +142,7 @@
         throw new TypeError("The saved chat contains unsupported response activity.");
       }
       const work = Object.hasOwn(item, "work") ? normalizeWork(item.work, status, recoverPending && status === "pending") : null;
+      const referenceState = item.role === "assistant" && status === "complete" ? references.normalize(item.referenceState) : null;
       if (recoverPending && status === "pending") {
         status = "error";
       }
@@ -155,6 +158,7 @@
       ids.add(id);
       messages.push({ id, parentId: tree ? item.parentId : messages.at(-1)?.id || null, role: item.role, content, createdAt, status,
         ...(work ? { work } : {}),
+        ...(referenceState ? { referenceState } : {}),
         ...(item.role === "user" ? { requestSource: ["message", "review"].includes(item.requestSource) ? item.requestSource
           : content === "Review the project specification. Ask any necessary questions in this chat." ? "review" : "message" } : {}) });
     }
@@ -230,6 +234,14 @@
       work.truncated = true;
       workBytes += bytes(JSON.stringify(work)) - before;
     }
+    const referenced = threads.flatMap(thread => thread.messages.filter(message => message.referenceState))
+      .sort((left, right) => left.createdAt - right.createdAt);
+    let referenceBytes = referenced.reduce((total, message) => total + bytes(JSON.stringify(message.referenceState)), 0);
+    for (const message of referenced) {
+      if (referenceBytes <= references.LIMITS.collectionBytes) break;
+      referenceBytes -= bytes(JSON.stringify(message.referenceState));
+      delete message.referenceState;
+    }
     if (tree && !threads.some(item => item.id === input.activeThreadId)) throw new TypeError("The selected chat is missing.");
     return { schemaVersion: CONVERSATION_SCHEMA_VERSION,
       activeThreadId: threads.some(item => item.id === input.activeThreadId) ? input.activeThreadId : threads[0].id,
@@ -241,6 +253,13 @@
     const byId = new Map(thread.messages.map(message => [message.id, message])), path = [];
     for (let message = byId.get(tip); message; message = byId.get(message.parentId)) path.push(message);
     return path.reverse();
+  }
+
+  function referenceHistory(messages) {
+    const states = messages.filter(message => message.role === "assistant" && message.status === "complete")
+      .map(message => references.normalize(message.referenceState)).filter(Boolean).slice(-references.LIMITS.historyStates);
+    while (bytes(JSON.stringify(states)) > references.LIMITS.historyBytes) states.shift();
+    return states;
   }
 
   function continuationTip(thread, id) {
@@ -902,7 +921,9 @@
       if (bytes(message) > LIMITS.draftBytes) { notice("warning", "A message can contain at most 16 KiB of text."); return false; }
       if (!flush()) return false;
       const parentId = reusedUser ? reusedUser.parentId : edited ? edited.parentId : conversation.activeLeafId;
-      const history = requestHistory(activeMessages(conversation, parentId), message => messageMarkdown(message, conversation));
+      const path = activeMessages(conversation, parentId);
+      const history = requestHistory(path, message => messageMarkdown(message, conversation));
+      const referenceStates = referenceHistory(path);
       const createdAt = Date.now();
       let id;
       do { id = `chat-${createdAt}-${++sequence}`; }
@@ -935,7 +956,8 @@
       tickWorkClock(run);
       input.focus({ preventScroll: true });
       try {
-        const result = await options.request({ message, history, signal: run.controller.signal, scope: { ...run.scope }, assistantId: run.assistantId,
+        const result = await options.request({ message, history, referenceHistory: referenceStates,
+          signal: run.controller.signal, scope: { ...run.scope }, assistantId: run.assistantId,
           requestSource: requestSource === "review" ? "review" : "message",
           onProgress: progress => {
             if (active !== run || run.cancelled) return;
@@ -999,6 +1021,8 @@
         if (!pending) throw new Error("The conversation changed while the response was running.");
         pending.content = response;
         pending.status = "complete";
+        const referenceState = references.normalize(result.referenceState);
+        if (referenceState) pending.referenceState = referenceState;
         finishWork(pending);
         stopWorkTimers();
         setConversation(conversation);
@@ -1383,5 +1407,6 @@
     });
   }
 
-  return Object.freeze({ CONVERSATION_SCHEMA_VERSION, WORK_LIMITS, normalize, activeMessages, continuationTip, create });
+  return Object.freeze({ CONVERSATION_SCHEMA_VERSION, WORK_LIMITS, REFERENCE_LIMITS: references.LIMITS,
+    normalize, activeMessages, continuationTip, referenceHistory, create });
 });

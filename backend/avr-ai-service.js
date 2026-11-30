@@ -55,6 +55,7 @@ const {
   localizedMessage,
 } = require("./avr-project-policy");
 const { loadKnowledge, resolveKnowledge } = require("./avr-knowledge");
+const { createEvidenceContext } = require("./avr-ai-evidence");
 const {
   LOOKUP_TOOL,
   DOCUMENT_ROOTS,
@@ -64,9 +65,10 @@ const {
   AVR_COMPILE_CONTRACT,
   AVR_COMPILE_SERVER_VERSION,
 } = require("./avr-compiler-contract");
-const { MAX_DOCUMENTATION_LOOKUPS } = require("./avr-ai-limits");
+const { MAX_DOCUMENTATION_LOOKUPS, MAX_PROVIDER_RESPONSES } = require("./avr-ai-limits");
 const {
-  PROJECT_RULES_TOOL, WORKSPACE_REPLY_SCHEMA, WORKSPACE_INSTRUCTIONS, researchInstructions,
+  PROJECT_RULES_TOOL, WORKSPACE_CONTEXT_TOOL, WORKSPACE_REPLY_SCHEMA, WORKSPACE_INSTRUCTIONS,
+  workspaceRequest, readWorkspaceContext, projectContext, researchInstructions,
   batchLookupTool, projectDialogueSchema, correctionLabel, lookupFailureLabel,
 } = require("./avr-chat-phases");
 const CONTRACT = "uartdebug-project/v2";
@@ -621,25 +623,45 @@ function createAvrAiService(options = {}) {
     const pageTool = conversation && input.workspace ? siteControlTool(input.workspace) : null;
     const snapshotsEnabled = input.projectV3 && input.compactModel;
     const modernChat = input.structuredDialogue && input.dialogueVersion === 2 && input.projectV3;
+    const evidence = createEvidenceContext({ knowledge, input, lookup });
+    let evidenceRestored = false;
+    async function restoreReferences() {
+      if (!modernChat || evidenceRestored) return null;
+      evidenceRestored = true;
+      return evidence.restore();
+    }
     let phase = modernChat && pageTool && !/^AI-[1-9]\d*:/.test(input.message) ? "workspace" : "project";
-    let researchFinished = false;
-    let lookups = 0, snapshotBatches = 0, repairAttempts = 0;
+    let lookups = 0, snapshotBatches = 0, repairAttempts = 0, calls = 0;
+    let stalledLookupBatches = 0;
     let correction = null;
+    let allowedToolNames = [];
+    const workspaceViews = new Map();
+    let workspaceReadAttempts = 0;
+    const documentationTool = modernChat ? batchLookupTool(LOOKUP_TOOL, MAX_DOCUMENTATION_LOOKUPS) : LOOKUP_TOOL;
+    const projectTools = [documentationTool,
+      ...(snapshotsEnabled ? [SNAPSHOT_TOOL] : []), ...(pageTool ? [pageTool] : []),
+      ...(modernChat ? [PROJECT_RULES_TOOL] : [])];
     function availableTools() {
       const remaining = MAX_DOCUMENTATION_LOOKUPS - lookups - snapshotBatches;
-      const localStepAvailable = remaining > 0;
-      const docs = modernChat ? batchLookupTool(LOOKUP_TOOL, remaining) : LOOKUP_TOOL;
+      // Leave a final response and two checksum/repair pairs inside the total call budget.
+      const localStepAvailable = remaining > 0 && calls < MAX_PROVIDER_RESPONSES - 5 && stalledLookupBatches < 2;
+      let tools = projectTools, mode = "auto";
       if (phase === "workspace") {
         const controls = input.workspace.controls.filter(name => name !== "write_description");
-        return { tools: [PROJECT_RULES_TOOL, ...(controls.length ? [siteControlTool({ controls })] : [])], tool_choice: "auto" };
+        tools = [PROJECT_RULES_TOOL, WORKSPACE_CONTEXT_TOOL, ...(controls.length ? [siteControlTool({ controls })] : [])];
+        allowedToolNames = tools.map(tool => tool.name).filter(name => name !== WORKSPACE_CONTEXT_TOOL.name || workspaceReadAttempts < 4);
+      } else if (phase === "research") {
+        allowedToolNames = [...(localStepAvailable ? [LOOKUP_TOOL.name] : []), PROJECT_RULES_TOOL.name];
+        mode = "required";
+      } else {
+        allowedToolNames = [
+          ...(localStepAvailable && !repairAttempts ? [LOOKUP_TOOL.name] : []),
+          ...(calls < MAX_PROVIDER_RESPONSES - 1 && snapshotsEnabled && snapshotBatches < MAX_SNAPSHOT_BATCHES ? [SNAPSHOT_TOOL.name] : []),
+          ...(pageTool && !repairAttempts ? [pageTool.name] : []),
+        ];
       }
-      if (phase === "research") return { tools: [docs, PROJECT_RULES_TOOL], tool_choice: "required" };
-      const tools = [
-        ...(localStepAvailable && !repairAttempts ? [docs] : []),
-        ...(localStepAvailable && snapshotsEnabled && snapshotBatches < MAX_SNAPSHOT_BATCHES ? [SNAPSHOT_TOOL] : []),
-        ...(pageTool && !repairAttempts ? [pageTool] : []),
-      ];
-      return { tools, tool_choice: tools.length ? "auto" : "none" };
+      return { tools, tool_choice: allowedToolNames.length
+        ? { type: "allowed_tools", mode, tools: allowedToolNames.map(name => ({ type: "function", name })) } : "none" };
     }
     function continueToolRequest(call, response, result) {
       return { ...request,
@@ -667,7 +689,8 @@ function createAvrAiService(options = {}) {
         ] : []),
       ].join("\n\n"),
       input: conversation
-        ? [...input.history.map(item => item.role === "assistant" ? { ...item, phase: "final_answer" } : item), { role: "user", content: JSON.stringify({ ...input, history: undefined }) }]
+        ? [...input.history.map(item => item.role === "assistant" ? { ...item, phase: "final_answer" } : item), { role: "user", content: JSON.stringify(phase === "workspace" ? workspaceRequest(input) : {
+          ...input, history: undefined, referenceHistory: undefined, previousReferences: await restoreReferences() }) }]
         : [{ role: "user", content: JSON.stringify(input) }],
       ...availableTools(),
       parallel_tool_calls: false,
@@ -685,6 +708,7 @@ function createAvrAiService(options = {}) {
     const fullInstructions = request.instructions;
     const projectResponseFormat = request.text;
     function preparePhase() {
+      if (phase === "research" && calls >= MAX_PROVIDER_RESPONSES - 5) phase = "project";
       request.instructions = phase === "workspace" ? WORKSPACE_INSTRUCTIONS
         : phase === "research" ? researchInstructions(knowledge) : fullInstructions;
       if (phase === "workspace") request.text = { format: { ...projectResponseFormat.format, schema: WORKSPACE_REPLY_SCHEMA } };
@@ -699,7 +723,6 @@ function createAvrAiService(options = {}) {
     const requestId = normalizeProviderIdentifier(context.requestId, 64);
     if (requestId) request.metadata = { uartdebug_request_id: requestId };
     let metering = null,
-      calls = 0,
       compileAttempts = 0,
       mustGenerateAfterRepair = false,
       nextStep = input.operation,
@@ -715,7 +738,7 @@ function createAvrAiService(options = {}) {
           read: "Reading local documentation", registers: "Checking local device registers",
           external: "Reading official Microchip documentation" }[args.operation] || "Reading documentation",
       });
-      const result = await lookup.lookup(args);
+      const result = await evidence.read(args);
       lookups++;
       await finishProgressStage(
         context,
@@ -769,9 +792,10 @@ function createAvrAiService(options = {}) {
             references.push(reference);
         }
       }
-      return result;
+      return modernChat ? evidence.present(result) : result;
     }
     async function callModel(body, stageId) {
+      if (calls >= MAX_PROVIDER_RESPONSES) fail(502, "ai_step_limit_reached", "The AI request reached its step limit.");
       body.max_output_tokens = cfg.maxOutputTokens;
       const metered = typeof context.reserveBudget === "function";
       if (metered) {
@@ -823,7 +847,8 @@ function createAvrAiService(options = {}) {
         captured = false,
         streamedAction = null;
       try {
-        await context.markProviderCalled?.();
+        const streaming = conversation && (typeof context.onMessageDelta === "function" || typeof context.onCommentary === "function");
+        await context.markProviderCalled?.({ timeoutMs: cfg.timeoutMs, streaming });
         started = true;
         calls++;
         const response = await requestOpenAi({
@@ -831,7 +856,7 @@ function createAvrAiService(options = {}) {
           apiKey: cfg.apiKey,
           timeoutMs: cfg.timeoutMs,
           requestBody: body,
-          ...(conversation && (typeof context.onMessageDelta === "function" || typeof context.onCommentary === "function") ? {
+          ...(streaming ? {
             onMessageDelta: phase === "research" ? () => {} : context.onMessageDelta,
             onMessageReset: phase === "research" ? undefined : context.onMessageReset,
             onCommentary: typeof context.onCommentary === "function" ? update => context.onCommentary({
@@ -854,6 +879,7 @@ function createAvrAiService(options = {}) {
         });
         metering = mergeOpenAiMetering(metering, usage);
         captured = true;
+        await context.checkpointUsage?.(metering);
         const stopped = response?.status === "failed" || response?.status === "incomplete";
         await finishProgressStage(context, stage, stopped ? "failed" : "completed", {
           label: stopped ? "Response generation stopped"
@@ -883,17 +909,37 @@ function createAvrAiService(options = {}) {
           (item) => item.type === "function_call",
         );
         if (toolCalls.length) {
-          if (toolCalls.length === 1 && toolCalls[0].name === PROJECT_RULES_TOOL.name && phase !== "project") {
+          if (toolCalls.length === 1 && toolCalls[0].name === WORKSPACE_CONTEXT_TOOL.name) {
+            const call = toolCalls[0];
+            let args;
+            try { args = JSON.parse(call.arguments); } catch {}
+            if (phase !== "workspace" || !allowedToolNames.includes(WORKSPACE_CONTEXT_TOOL.name) ||
+                ["failed", "incomplete"].includes(response.status) || call.status === "incomplete" || !call.call_id ||
+                !args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 1 ||
+                !WORKSPACE_CONTEXT_TOOL.parameters.properties.view.enum.includes(args.view)) {
+              fail(502, "invalid_workspace_context_request", "The requested workspace content could not be read.");
+            }
+            const result = workspaceViews.has(args.view) ? { ok: true, view: args.view, alreadyRead: true,
+              message: "Reuse the content already returned for this view in this request." } : readWorkspaceContext(input, args.view);
+            if (!workspaceViews.has(args.view)) workspaceViews.set(args.view, call.call_id);
+            workspaceReadAttempts++;
+            request = continueToolRequest(call, response, result);
+            continue;
+          }
+          if (toolCalls.length === 1 && toolCalls[0].name === PROJECT_RULES_TOOL.name && allowedToolNames.includes(PROJECT_RULES_TOOL.name)) {
             if (["failed", "incomplete"].includes(response.status) || toolCalls[0].status === "incomplete")
               fail(502, "ai_response_failed", "The requested project work could not start.");
-            if (phase === "research") researchFinished = true;
+            const fromWorkspace = phase === "workspace";
             phase = "project";
-            request = continueToolRequest(toolCalls[0], response, { projectRules: "supplied in full in instructions" });
+            const previousReferences = await restoreReferences();
+            request = continueToolRequest(toolCalls[0], response, { projectRules: "supplied in full in instructions",
+              ...(fromWorkspace ? { projectContext: projectContext(input, workspaceViews) } : {}),
+              ...(previousReferences ? { previousReferences } : {}) });
             continue;
           }
           if (toolCalls.length === 1 && toolCalls[0].name === SNAPSHOT_TOOL.name) {
             const call = toolCalls[0];
-            if (!request.tools.some(tool => tool.name === SNAPSHOT_TOOL.name) ||
+            if (!allowedToolNames.includes(SNAPSHOT_TOOL.name) ||
                 ["failed", "incomplete"].includes(response.status) || call.status === "incomplete")
               fail(502, "snapshot_tool_unavailable", "The source checksum request could not be completed.");
             snapshotBatches++;
@@ -903,7 +949,7 @@ function createAvrAiService(options = {}) {
             previousErrorCode = result.ok ? null : result.code;
             continue;
           }
-          if (pageTool && !repairAttempts && toolCalls.length === 1 && toolCalls[0].name === pageTool.name) {
+          if (pageTool && allowedToolNames.includes(pageTool.name) && toolCalls.length === 1 && toolCalls[0].name === pageTool.name) {
             if (["failed", "incomplete"].includes(response.status) || toolCalls[0].status === "incomplete")
               fail(502, "invalid_workspace_action", "The workspace action was incomplete. Try again.");
             let plan;
@@ -922,7 +968,7 @@ function createAvrAiService(options = {}) {
           if (
             toolCalls.length !== 1 ||
             toolCalls[0].name !== LOOKUP_TOOL.name ||
-            !request.tools.some(tool => tool.name === LOOKUP_TOOL.name)
+            !allowedToolNames.includes(LOOKUP_TOOL.name)
           )
             fail(
               502,
@@ -948,10 +994,13 @@ function createAvrAiService(options = {}) {
             fail(502, "invalid_documentation_request", "The documentation request exceeds the available batch or lookup budget.");
           }
           const results = [];
+          const activity = evidence.activity();
           for (const query of queries) results.push(await readDocumentation(query));
-          const result = batch ? { results } : results[0];
-          if (modernChat && !researchFinished && lookups + snapshotBatches < MAX_DOCUMENTATION_LOOKUPS) phase = "research";
-          else { phase = "project"; researchFinished = true; }
+          stalledLookupBatches = evidence.activity() > activity ? 0 : stalledLookupBatches + 1;
+          let result = batch ? { results } : results[0];
+          if (stalledLookupBatches >= 2) result = { ...result,
+            continuationNotice: "The last two lookup batches repeated existing requests without new evidence. Finish from the references already supplied, or explain the specific unresolved fact to the user." };
+          phase = modernChat && stalledLookupBatches < 2 && lookups + snapshotBatches < MAX_DOCUMENTATION_LOOKUPS ? "research" : "project";
           request = continueToolRequest(call, response, result);
           nextStep = "documentation-continuation";
           previousErrorCode = results.find(item => !item.ok)?.code || null;
@@ -964,7 +1013,6 @@ function createAvrAiService(options = {}) {
           }
           // Even if the provider ends the tool-only phase early, gathered
           // evidence survives and only the authoritative phase may answer.
-          researchFinished = true;
           phase = "project";
           continue;
         }
@@ -1031,6 +1079,7 @@ function createAvrAiService(options = {}) {
               baseRevision: input.canvas.revision,
               knowledge: selected.manifest,
               references,
+              referenceState: evidence.state(),
               progress: toPublicProgress(stages, "completed"),
               _metering: metering,
             };
@@ -1051,6 +1100,7 @@ function createAvrAiService(options = {}) {
               },
               knowledge: outputKnowledge.manifest,
               references,
+              referenceState: evidence.state(output.canvas.markdown),
               progress: toPublicProgress(stages, "completed"),
               _metering: metering,
             };
@@ -1192,6 +1242,7 @@ function createAvrAiService(options = {}) {
           ),
           knowledge: outputKnowledge.manifest,
           references,
+          referenceState: evidence.state(output.canvas.markdown),
           verification: {
             schemaVersion: 1,
             status:

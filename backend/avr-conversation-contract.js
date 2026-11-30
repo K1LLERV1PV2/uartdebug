@@ -1,5 +1,6 @@
 "use strict";
 
+const references = require("./avr-reference-state");
 const CONVERSATION_SCHEMA_VERSION = 6;
 const WORK_LIMITS = Object.freeze({ events: 64, textBytes: 1024, storedBytes: 16 * 1024, collectionBytes: 512 * 1024 });
 const CONVERSATION_LIMITS = Object.freeze({
@@ -19,7 +20,7 @@ const text = (value, limit) => typeof value === "string" && !value.includes("\0"
 const keys = (value, allowed) => Object.keys(value).every(key => allowed.includes(key));
 const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 
-const conversationContentMessages = messages => messages.map(({ requestSource, parentId, status, work, ...message }) =>
+const conversationContentMessages = messages => messages.map(({ requestSource, parentId, status, work, referenceState, ...message }) =>
   status && status !== "complete" ? { ...message, status } : message);
 
 // Chat management metadata must not consume an older conversation's content
@@ -47,10 +48,17 @@ function normalizeChatInput(raw) {
       Buffer.byteLength(JSON.stringify(history)) > CONVERSATION_LIMITS.historyBytes) {
     throw new Error("The chat history is invalid or exceeds its limit.");
   }
+  const referenceHistory = raw.referenceHistory ?? [];
+  if (!Array.isArray(referenceHistory) || referenceHistory.length > references.LIMITS.historyStates ||
+      Buffer.byteLength(JSON.stringify(referenceHistory)) > references.LIMITS.historyBytes ||
+      referenceHistory.some(state => !references.normalize(state))) {
+    throw new Error("The chat reference history is invalid or exceeds its limit.");
+  }
   return {
     message: raw.message.replace(/\r\n?/g, "\n"),
     requestSource,
     history: history.map(message => ({ role: message.role, content: message.content.replace(/\r\n?/g, "\n") })),
+    referenceHistory: referenceHistory.map(references.normalize),
   };
 }
 
@@ -84,7 +92,7 @@ function validateStoredMessages(value, { allowRequestSource = false, tree = fals
     throw new Error("The project conversation is invalid.");
   }
   const ids = new Set();
-  const messageKeys = ["id", "role", "content", "createdAt", "status", ...(allowRequestSource ? ["requestSource"] : []), ...(tree ? ["parentId"] : []), ...(allowWork ? ["work"] : [])];
+  const messageKeys = ["id", "role", "content", "createdAt", "status", ...(allowRequestSource ? ["requestSource"] : []), ...(tree ? ["parentId"] : []), ...(allowWork ? ["work", "referenceState"] : [])];
   for (const message of value.messages) {
     if (!object(message) || !keys(message, messageKeys) ||
         !id(message.id) || ids.has(message.id) ||
@@ -100,6 +108,10 @@ function validateStoredMessages(value, { allowRequestSource = false, tree = fals
     if (Object.hasOwn(message, "work")) {
       if (!allowWork || message.role !== "assistant") throw new Error("Only assistant messages can contain activity records.");
       validateStoredWork(message.work, message.status);
+    }
+    if (Object.hasOwn(message, "referenceState") &&
+        (message.role !== "assistant" || message.status !== "complete" || !references.normalize(message.referenceState))) {
+      throw new Error("The assistant reference state is invalid or exceeds its storage limit.");
     }
     ids.add(message.id);
   }
@@ -158,7 +170,11 @@ function validateStoredConversation(value) {
   const workBytes = value.threads.reduce((total, thread) => total + thread.messages.reduce(
     (size, message) => size + (message.work ? Buffer.byteLength(JSON.stringify(message.work)) : 0), 0), 0);
   if (workBytes > WORK_LIMITS.collectionBytes) throw new Error("The project activity history exceeds its storage limit.");
+  const referenceBytes = value.threads.reduce((total, thread) => total + thread.messages.reduce(
+    (size, message) => size + (message.referenceState ? Buffer.byteLength(JSON.stringify(message.referenceState)) : 0), 0), 0);
+  if (referenceBytes > references.LIMITS.collectionBytes) throw new Error("The project reference history exceeds its storage limit.");
   return value;
 }
 
-module.exports = { CONVERSATION_SCHEMA_VERSION, CONVERSATION_LIMITS, WORK_LIMITS, normalizeChatInput, validateStoredConversation, validateStoredWork };
+module.exports = { CONVERSATION_SCHEMA_VERSION, CONVERSATION_LIMITS, WORK_LIMITS, REFERENCE_LIMITS: references.LIMITS,
+  normalizeChatInput, validateStoredConversation, validateStoredWork };

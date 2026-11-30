@@ -154,6 +154,12 @@ function makeService(options = {}) {
   return { service, oauthClient };
 }
 
+function removeReceiptSchema(database) {
+  database.exec(`DROP VIEW ai_request_usage; DROP TABLE provider_usage_receipts;
+    ALTER TABLE inflight_requests DROP COLUMN extended_receipt_count;
+    ALTER TABLE inflight_requests DROP COLUMN provider_step_started;`);
+}
+
 function request(cookie = "", headers = {}) {
   return {
     headers: {
@@ -1321,6 +1327,93 @@ test("completed-usage checkpoints require a strictly growing unchanged response 
   await assert.rejects(extension(providerMetering([first])), error => error.code === "completed_usage_checkpoint_conflict");
 });
 
+test("interrupted provider usage stays measurable after restart, without settling an unknown response", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "uartdebug-provider-receipts-"));
+  const databasePath = path.join(directory, "usage.sqlite");
+  const initial = makeService({ databasePath });
+  let service = initial.service;
+  t.after(() => { service.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const login = await signIn(service, initial.oauthClient, { code: "receipts", sub: "receipts", email: "receipts@example.com" });
+  const context = await service.authorizeAiRequest(request(login.cookie), new MockResponse(), {requestId: "incomplete-receipts"});
+  const quote = {model: "gpt-5.6-terra", inputTokens: 1200, maxOutputTokens: 500, minOutputTokens: 0};
+  await service.reserveAiBudget(context, quote);
+  await service.markAiProviderStarted(context);
+  const first = {responseId: "receipt-one", usage: {inputTokens: 500, cachedInputTokens: 300, cacheWriteTokens: 100, outputTokens: 40}};
+  const second = {responseId: "receipt-two", usage: {inputTokens: 200, cachedInputTokens: 150, outputTokens: 15}};
+  const one = providerMetering([first]), both = providerMetering([first, second]);
+  const extension = metering => service.extendAiBudgetReservation(context, {model: quote.model,
+    additionalInputTokens: 900, additionalMaxOutputTokens: 200, minAdditionalOutputTokens: 0, completedMetering: metering});
+  await service.checkpointAiUsage(context, one);
+  await service.checkpointAiUsage(context, one);
+  await extension(one);
+  service.close();
+  service = makeService({databasePath}).service;
+  await assert.rejects(extension(one), {code: "completed_usage_checkpoint_conflict"});
+  await service.checkpointAiUsage(context, both);
+  await assert.rejects(service.checkpointAiUsage(context, one), {code: "completed_usage_checkpoint_conflict"});
+  await assert.rejects(service.checkpointAiUsage(context, providerMetering([second, first])), {code: "completed_usage_checkpoint_conflict"});
+  const third = await extension(both);
+  await service.releaseAiRequest(context, {providerCalled: true, usageRecorded: false});
+  service.close();
+  service = makeService({databasePath}).service;
+  const measured = service.database.prepare("SELECT * FROM ai_request_usage WHERE request_id=?").get(context.requestId);
+  const cost = [first, second].reduce((sum, item) => sum + calculateUsageCostNanoUsd(item.usage, MODEL_PRICES[quote.model]).costNanoUsd, 0);
+  assert.equal(measured.receipt_count, 2);
+  assert.equal(measured.state, "needs_reconciliation");
+  assert.equal(measured.input_tokens, 700);
+  assert.equal(measured.cached_input_tokens, 450);
+  assert.equal(measured.cache_write_tokens, 100);
+  assert.equal(measured.output_tokens, 55);
+  assert.equal(measured.confirmed_cost_nano_usd, cost);
+  assert.equal(measured.remaining_hold_nano_usd, third.reservedNanoUsd - cost);
+  assert.equal(service.database.prepare("SELECT count(*) AS n FROM usage_ledger").get().n, 0);
+  assert.equal(service.database.prepare("SELECT spent_nano_usd FROM google_accounts").get().spent_nano_usd, 0);
+});
+
+test("a receipt belongs to one request and successful settlement counts its usage once", async (t) => {
+  const {service, oauthClient} = makeService();
+  t.after(() => service.close());
+  const contexts = [];
+  for (const id of ["owner", "other"]) {
+    const login = await signIn(service, oauthClient, {code: id, sub: id, email: id + "@example.com"});
+    const context = await service.authorizeAiRequest(request(login.cookie), new MockResponse(), {requestId: id});
+    await service.reserveAiBudget(context, {model: "gpt-5.6-terra", inputTokens: 500, maxOutputTokens: 100, minOutputTokens: 0});
+    await service.markAiProviderStarted(context);
+    contexts.push(context);
+  }
+  const one = {responseId: "shared-provider-receipt", usage: {inputTokens: 80, outputTokens: 10}};
+  const two = {responseId: "later-provider-receipt", usage: {inputTokens: 130, outputTokens: 15}};
+  const full = providerMetering([one, two]);
+  await service.checkpointAiUsage(contexts[0], full);
+  await assert.rejects(service.checkpointAiUsage(contexts[1], providerMetering([{...one, responseId: "not-saved"}, two])), {code: "completed_usage_checkpoint_conflict"});
+  await assert.rejects(service.recordAiUsage(contexts[0], {requestId: "owner", ...providerMetering([one])}), {code: "completed_usage_checkpoint_conflict"});
+  const recorded = await service.recordAiUsage(contexts[0], {requestId: "owner", ...full});
+  const duplicate = await service.recordAiUsage(contexts[0], {requestId: "owner", ...full});
+  assert.equal(duplicate.duplicate, true);
+  const altered = providerMetering([{...one, usage: {...one.usage, inputTokens: 81}}, {...two, usage: {...two.usage, inputTokens: 129}}]);
+  await assert.rejects(service.recordAiUsage(contexts[0], {requestId: "owner", ...altered}), {code: "completed_usage_checkpoint_conflict"});
+  const totals = service.database.prepare("SELECT * FROM ai_request_usage ORDER BY request_id").all();
+  assert.equal(totals.length, 2);
+  assert.equal(totals[0].confirmed_cost_nano_usd, null);
+  assert.equal(totals[0].receipt_count, 0, "the conflicting batch rolled back the preceding insert");
+  assert.equal(totals[1].confirmed_cost_nano_usd, recorded.costNanoUsd);
+  assert.equal(totals[1].state, "settled");
+  assert.equal(totals[1].receipt_count, 2);
+  assert.equal(totals[1].remaining_hold_nano_usd, 0);
+
+  // Legacy imports can contain the same request ID in the two independent
+  // tables for different accounts. Each owner must see only its actual usage.
+  service.database.prepare("UPDATE inflight_requests SET request_id=? WHERE reservation_id=?")
+    .run("owner", contexts[1].reservationId);
+  const perOwner = service.database.prepare("SELECT * FROM ai_request_usage WHERE request_id=? AND account_hash=?");
+  assert.equal(perOwner.get("owner", contexts[1].accountHash).confirmed_cost_nano_usd, null);
+  assert.equal(perOwner.get("owner", contexts[0].accountHash).reservation_state, null);
+  await service.checkpointAiUsage(contexts[1], providerMetering([{responseId: "other-owner-receipt", usage: {inputTokens: 3, outputTokens: 2}}]));
+  assert.equal(perOwner.get("owner", contexts[1].accountHash).input_tokens, 3);
+  assert.equal(perOwner.get("owner", contexts[1].accountHash).receipt_count, 1);
+  assert.equal(perOwner.get("owner", contexts[0].accountHash).receipt_count, 2);
+});
+
 test("unconfirmed, inconsistent or over-reservation completed usage cannot release a hold", async (t) => {
   const { service, oauthClient } = makeService();
   t.after(() => service.close());
@@ -1659,6 +1752,47 @@ test("an explicitly rejected provider request releases its reservation", async (
       .count,
     0
   );
+});
+
+test("a live provider lease spans the real stream deadline and renews only for actual steps", async (t) => {
+  let now = 1_800_000_000_000;
+  const {service, oauthClient} = makeService({now: () => now, reservationTtlMs: 10_000});
+  t.after(() => service.close());
+  const login = await signIn(service, oauthClient, {code: "lease", sub: "lease", email: "lease@example.com"});
+  const other = await signIn(service, oauthClient, {code: "other-lease", sub: "other-lease", email: "other@example.com"});
+  const context = await service.authorizeAiRequest(request(login.cookie), new MockResponse());
+  const row = () => service.database.prepare("SELECT state, expires_at FROM inflight_requests WHERE reservation_id=?").get(context.reservationId);
+  const sweep = async () => {
+    const second = await service.authorizeAiRequest(request(other.cookie), new MockResponse());
+    await service.releaseAiRequest(second);
+  };
+  const first = providerMetering([{responseId: "lease-first", usage: {inputTokens: 100, outputTokens: 10}}]);
+  const quote = {model: first.model, inputTokens: 100, maxOutputTokens: 50, minOutputTokens: 0};
+  await service.reserveAiBudget(context, quote);
+  await service.markAiProviderStarted(context, {timeoutMs: 300_000, streaming: true});
+  const firstExpiry = row().expires_at;
+  assert.equal(firstExpiry, now + 630_000, "the 10 minute stream deadline includes time to record the receipt");
+  now += 330_000;
+  await sweep();
+  assert.equal(row().state, "provider_started");
+  await service.markAiProviderStarted(context, {timeoutMs: 300_000, streaming: true});
+  assert.equal(row().expires_at, firstExpiry, "identical start cannot renew an abandoned step");
+  await service.checkpointAiUsage(context, first);
+  const firstReceiptExpiry = row().expires_at;
+  assert.equal(firstReceiptExpiry, now + 630_000);
+  now += 100_000;
+  await service.checkpointAiUsage(context, first);
+  assert.equal(row().expires_at, firstReceiptExpiry, "duplicate receipt cannot renew the lease");
+  await service.extendAiBudgetReservation(context, {model: first.model, additionalInputTokens: 100,
+    additionalMaxOutputTokens: 100, minAdditionalOutputTokens: 0, completedMetering: first});
+  await service.markAiProviderStarted(context, {timeoutMs: 300_000, streaming: true});
+  assert.equal(row().expires_at, now + 630_000);
+  now += 630_001;
+  await sweep();
+  assert.equal(row().state, "needs_reconciliation");
+  await assert.rejects(service.markAiProviderStarted(context, {timeoutMs: 300_000}), {code: "budget_not_reserved"});
+  await service.checkpointAiUsage(context, first);
+  assert.equal(row().state, "needs_reconciliation");
 });
 
 test("expired provider-started work stops consuming the global concurrency slot", async (t) => {
@@ -2009,12 +2143,13 @@ test("account workspace validates authentication, schemas, authorship and payloa
   assert.equal(ACCOUNT_WORKSPACE_MAX_BYTES.instruction, 256 * 1024);
 });
 
-test("AI access database migrates to schema 6 with unified project storage and editable profile names", (t) => {
+test("AI access database migrates with unified project storage, editable profile names and metering receipts", (t) => {
   const temporaryDirectory = fs.mkdtempSync(
     path.join(os.tmpdir(), "uartdebug-ai-schema-")
   );
   const databasePath = path.join(temporaryDirectory, "ai-access.sqlite");
   const initial = makeService({ databasePath }).service;
+  removeReceiptSchema(initial.database);
   initial.database.exec(
     "ALTER TABLE google_accounts DROP COLUMN display_name_override; ALTER TABLE google_accounts DROP COLUMN display_name; DROP TABLE account_workspace_snapshots; PRAGMA user_version = 1;"
   );
@@ -2025,10 +2160,10 @@ test("AI access database migrates to schema 6 with unified project storage and e
     service.close();
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   });
-  assert.equal(AI_ACCESS_SCHEMA_VERSION, 6);
+  assert.equal(AI_ACCESS_SCHEMA_VERSION, 7);
   assert.equal(
     Number(service.database.prepare("PRAGMA user_version").get().user_version),
-    6
+    AI_ACCESS_SCHEMA_VERSION
   );
   const table = service.database
     .prepare(
@@ -2036,6 +2171,58 @@ test("AI access database migrates to schema 6 with unified project storage and e
     )
     .get();
   assert.match(String(table?.sql || ""), /instruction/);
+});
+
+test("schema 6 migration counts historical charges once and preserves overlapping or unresolved holds", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "uartdebug-legacy-usage-"));
+  const databasePath = path.join(directory, "legacy.sqlite");
+  const initial = makeService({databasePath});
+  let service = initial.service;
+  t.after(() => { service.close(); fs.rmSync(directory, {recursive: true, force: true}); });
+  const login = await signIn(service, initial.oauthClient, {code: "legacy-cost", sub: "legacy-cost", email: "legacy-cost@example.com"});
+  const quote = {model: "gpt-5.6-terra", inputTokens: 100, maxOutputTokens: 100, minOutputTokens: 0};
+  const settledUsage = {requestId: "old-completed", ...providerMetering([{responseId: "old-receipt", usage: {inputTokens: 100, outputTokens: 10}}])};
+  let settledContext;
+  for (const requestId of ["old-completed", "old-interrupted"]) {
+    const context = await service.authorizeAiRequest(request(login.cookie), new MockResponse(), {requestId});
+    await service.reserveAiBudget(context, quote);
+    await service.markAiProviderStarted(context);
+    if (requestId === "old-completed") {
+      settledContext = context;
+      await service.recordAiUsage(context, settledUsage);
+    } else {
+      await service.releaseAiRequest(context, {providerCalled: true});
+    }
+  }
+  removeReceiptSchema(service.database);
+  service.database.exec("PRAGMA user_version=6");
+  service.database.exec(`INSERT INTO inflight_requests
+      (reservation_id, request_id, device_id, source_device_id, account_hash, reserved_nano_usd, state, created_at, expires_at)
+    SELECT 'duplicate-legacy-hold', 'old-completed', device_id, source_device_id, account_hash,
+           12345, 'needs_reconciliation', created_at, expires_at FROM inflight_requests WHERE request_id='old-interrupted'`);
+  const ledger = service.database.prepare("SELECT * FROM usage_ledger").get();
+  const pending = service.database.prepare("SELECT * FROM inflight_requests WHERE request_id='old-interrupted'").get();
+  service.close();
+  service = makeService({databasePath}).service;
+  assert.deepEqual(service.database.prepare("SELECT * FROM usage_ledger").get(), ledger);
+  const {extended_receipt_count, provider_step_started, ...preserved} =
+    service.database.prepare("SELECT * FROM inflight_requests WHERE request_id='old-interrupted'").get();
+  assert.deepEqual(preserved, {...pending});
+  assert.equal(extended_receipt_count, 0);
+  assert.equal(provider_step_started, 0);
+  const repeat = await service.recordAiUsage({...settledContext, reservationId: "duplicate-legacy-hold"}, settledUsage);
+  assert.equal(repeat.duplicate, true);
+  const rows = service.database.prepare("SELECT * FROM ai_request_usage ORDER BY request_id").all();
+  assert.equal(rows.length, 2, "an unresolved duplicate hold cannot count the settled request twice");
+  const [complete, interrupted] = rows;
+  assert.equal(complete.confirmed_cost_nano_usd, ledger.cost_nano_usd);
+  assert.equal(complete.receipt_count, null);
+  assert.equal(complete.state, "settled");
+  assert.equal(complete.reservation_state, "needs_reconciliation");
+  assert.equal(complete.remaining_hold_nano_usd, 12345, "an already debited charge cannot reduce a separate outstanding hold");
+  assert.equal(interrupted.confirmed_cost_nano_usd, null);
+  assert.equal(interrupted.input_tokens, null);
+  assert.equal(interrupted.remaining_hold_nano_usd, pending.reserved_nano_usd);
 });
 
 test("canvas v2 and a public YAML specification survive account synchronization", async (t) => {
@@ -2887,11 +3074,12 @@ test("schema-5 unified-storage migration preserves legacy bytes, sessions and cr
   const snapshots = initial.service.database.prepare("SELECT * FROM account_workspace_snapshots ORDER BY data_type").all();
   const sessions = initial.service.database.prepare("SELECT * FROM auth_sessions").all();
   const accounts = initial.service.database.prepare("SELECT * FROM google_accounts").all();
+  removeReceiptSchema(initial.service.database);
   initial.service.database.exec("PRAGMA user_version = 5;");
   initial.service.close();
   const { service } = makeService({ databasePath });
   t.after(() => { service.close(); fs.rmSync(temporaryDirectory, { recursive: true, force: true }); });
-  assert.equal(service.database.prepare("PRAGMA user_version").get().user_version, 6);
+  assert.equal(service.database.prepare("PRAGMA user_version").get().user_version, AI_ACCESS_SCHEMA_VERSION);
   assert.deepEqual(service.database.prepare("SELECT * FROM account_workspace_snapshots ORDER BY data_type").all(), snapshots);
   assert.deepEqual(service.database.prepare("SELECT * FROM auth_sessions").all(), sessions);
   assert.deepEqual(service.database.prepare("SELECT * FROM google_accounts").all(), accounts);
@@ -2911,13 +3099,14 @@ test("schema-2 migration preserves credits and legacy workspace bytes through pr
   initial.service.writeAccountWorkspace(context, "instruction", {
     baseRevision: 0, expectedAccountKey: context.accountKey, data: legacyInstruction,
   });
+  removeReceiptSchema(initial.service.database);
   initial.service.database.exec("UPDATE google_accounts SET spent_nano_usd = 12345; UPDATE devices SET spent_nano_usd = 12345; ALTER TABLE google_accounts DROP COLUMN display_name_override; ALTER TABLE google_accounts DROP COLUMN display_name; PRAGMA user_version = 2;");
   const snapshot = initial.service.database.prepare("SELECT * FROM account_workspace_snapshots").get();
   const account = initial.service.database.prepare("SELECT * FROM google_accounts").get();
   initial.service.close();
   const { service: migrated, oauthClient } = makeService({ databasePath });
   t.after(() => { migrated.close(); fs.rmSync(temporaryDirectory, { recursive: true, force: true }); });
-  assert.equal(migrated.database.prepare("PRAGMA user_version").get().user_version, 6);
+  assert.equal(migrated.database.prepare("PRAGMA user_version").get().user_version, AI_ACCESS_SCHEMA_VERSION);
   const expired = await migrated.getPublicStatus(request(login.cookie), new MockResponse());
   assert.equal(expired.authenticated, false);
   assert.deepEqual(migrated.database.prepare("SELECT * FROM account_workspace_snapshots").get(), snapshot);
@@ -2945,6 +3134,7 @@ test("schema-4 editable-name migration preserves active sessions, identity, work
     baseRevision: 0, expectedAccountKey: context.accountKey,
     data: { schemaVersion: 2, revision: 1, markdown: "# Existing project", annotations: [] },
   });
+  removeReceiptSchema(initial.service.database);
   initial.service.database.exec("UPDATE google_accounts SET spent_nano_usd = 4321; ALTER TABLE google_accounts DROP COLUMN display_name_override; PRAGMA user_version = 4;");
   const account = initial.service.database.prepare("SELECT * FROM google_accounts").get();
   const sessions = initial.service.database.prepare("SELECT * FROM auth_sessions").all();
@@ -2952,7 +3142,7 @@ test("schema-4 editable-name migration preserves active sessions, identity, work
   const devices = initial.service.database.prepare("SELECT * FROM devices").all();
   initial.service.close();
   const upgraded = makeService({ databasePath }).service;
-  assert.equal(upgraded.database.prepare("PRAGMA user_version").get().user_version, 6);
+  assert.equal(upgraded.database.prepare("PRAGMA user_version").get().user_version, AI_ACCESS_SCHEMA_VERSION);
   assert.deepEqual({ ...upgraded.database.prepare("SELECT * FROM google_accounts").get() }, { ...account, display_name_override: "" });
   assert.deepEqual(upgraded.database.prepare("SELECT * FROM auth_sessions").all(), sessions);
   assert.deepEqual(upgraded.database.prepare("SELECT * FROM account_workspace_snapshots").all(), snapshots);
@@ -2983,6 +3173,7 @@ test("schema-3 profile migration revokes old sessions once and retains account i
     baseRevision: 0, expectedAccountKey: context.accountKey,
     data: { schemaVersion: 2, revision: 1, markdown: "# Existing project\n", annotations: [] },
   });
+  removeReceiptSchema(initial.service.database);
   initial.service.database.exec("UPDATE google_accounts SET spent_nano_usd = 4321; ALTER TABLE google_accounts DROP COLUMN display_name_override; ALTER TABLE google_accounts DROP COLUMN display_name; PRAGMA user_version = 3;");
   const account = initial.service.database.prepare("SELECT * FROM google_accounts").get();
   const snapshot = initial.service.database.prepare("SELECT * FROM account_workspace_snapshots").get();

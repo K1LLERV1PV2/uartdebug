@@ -75,6 +75,7 @@ function loadAvrFrontendFunctionHooks(functionNames, overrides = {}) {
   fakeDocument.readyState = "loading";
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/ui-controls.js"), "utf8"), sandbox);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/ui-notifications.js"), "utf8"), sandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/avr-reference-state.js"), "utf8"), sandbox);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/avr-project-chat.js"), "utf8"), sandbox);
   fakeWindow.UartDebugProjectChat = sandbox.UartDebugProjectChat;
   vm.runInNewContext(instrumented, sandbox);

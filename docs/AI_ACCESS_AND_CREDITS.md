@@ -198,6 +198,18 @@ account, email address, device cookie, or prompt in that metadata. The
 append-only usage ledger is the audit trail, and account and installation
 counters are updated in the same transaction.
 
+For a cost investigation, filter the SQLite view `ai_request_usage` by account
+and request. It reports one row per settled or provider-started request.
+`confirmed_cost_nano_usd` includes only measured usage. For an interrupted
+request, `remaining_hold_nano_usd` is the portion of the reservation above
+that measured amount. The full hold stays in the credit budget until settlement
+or reconciliation. If a settled request also has an unresolved reservation,
+the report shows its charge once. The `reservation_state` and the full
+additional hold remain visible because the charge has already been debited.
+`provider_usage_receipts` gives the ordered provider calls
+with their individual token counts and prices. Receipts contain no prompt or
+response text. Historical unresolved requests without receipts have null usage.
+
 This control raises the cost of casual abuse but cannot guarantee one grant per
 human or physical device. Stronger signals such as coarse IP velocity, CAPTCHA,
 account age/risk, and manual review may be added later, subject to a documented
@@ -301,6 +313,9 @@ rows or expiring sessions. The browser consolidates them on its next account
 sync; the first write checks both legacy revisions. Deployment creates a verified
 database backup before activation, and the rollback guard refuses schema-5 code
 against the schema-6 database.
+Schema 7 adds the provider receipt journal and preserves existing ledger rows,
+reservations and balances. The deployment guard requires the matching verified
+backup to restore a release that only supports schema 6.
 Project chat format versions are also checked independently of the database
 schema. Once a saved draft or project uses activity-enabled chat format 6, rollback
 requires both frontend and backend readers that declare support for that format;

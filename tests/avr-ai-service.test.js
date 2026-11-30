@@ -401,7 +401,8 @@ test("compact source checksums use actual UTF-8 bytes, bounded batches and no do
   ]);
   assert.deepEqual(outputs.slice(1, 3).map(output => output.code), ["invalid_snapshot_batch", "invalid_snapshot_batch"]);
   assert.equal(outputs[3].ok, true);
-  assert.ok(!sent.at(-1).tools.some(tool => tool.name === "hash_avr_snapshots"));
+  assert.deepEqual(sent.at(-1).tools, sent[0].tools);
+  assert.ok(!sent.at(-1).tool_choice.tools.some(tool => tool.name === "hash_avr_snapshots"));
   assert.deepEqual(result.references, []);
 });
 
@@ -770,7 +771,8 @@ test("compiler failures trigger a bounded synchronized repair and accumulate usa
   assert.equal(result.verification.compileAttempts, 2);
   assert.equal(result.verification.repairAttempts, 1);
   assert.equal(result._metering.usage.totalTokens, 300);
-  assert.equal(requests[1].tools.length, 0);
+  assert.deepEqual(requests[1].tools, requests[0].tools);
+  assert.equal(requests[1].tool_choice, "none");
   assert.match(JSON.stringify(requests[1].input), /compilerDiagnostics/);
   assert.ok(
     events.some((e) => e.id === "compilation" && e.status === "failed"),
@@ -844,6 +846,7 @@ test("missing usage on a metered paid response is uncertain; explicit 4xx is not
 });
 
 test("repair extends the reservation and retains earlier usage when the next call fails", async () => {
+  const receipts = [];
   let calls = 0;
   const s = service({
     environment: { ...environment, AI_COMPILE_MAX_REPAIR_ATTEMPTS: "1" },
@@ -861,8 +864,10 @@ test("repair extends the reservation and retains earlier usage when the next cal
   await assert.rejects(
     s.processCanvas(input(), {
       reserveBudget: async () => ({ maxOutputTokens: 9000 }),
+      checkpointUsage: async metering => receipts.push(metering),
       extendBudget: async (quote) => {
         extension++;
+        assert.deepEqual(receipts, [quote.completedMetering]);
         assert.equal(quote.completedMetering.responseId, "resp_test");
         assert.equal(quote.completedMetering.usage.totalTokens, 150);
         return { additionalMaxOutputTokens: 9000 };
@@ -871,6 +876,7 @@ test("repair extends the reservation and retains earlier usage when the next cal
     (e) => e._usageUncertain && e._metering.usage.totalTokens === 150,
   );
   assert.equal(extension, 1);
+  assert.equal(receipts.length, 1);
 });
 
 test("budget denial preserves the actual continuation stage and paid usage", async () => {
@@ -1852,6 +1858,8 @@ test("workspace controls use the active Description and return an action for the
 });
 test("ordinary workspace replies skip project rules; batched technical research restores every rule before final output", async () => {
   const corpus = knowledgeV3();
+  corpus.documents = Array.from({ length: 13 }, (_, index) => ({ id: `Reference/${index}.md`, title: `Reference ${index}`,
+    text: `Reference fact ${index}.`, sha256: "b".repeat(64) }));
   const lengths = [16704, 35532, 102444, 68578, 46];
   corpus.initialRules = corpus.initialRules.map((rule, i) => ({ ...rule, text: rule.path.padEnd(lengths[i], "x") }));
   const request = { ...input(), history: [], dialogueVersion: 2, message: "What can I do here?",
@@ -1872,8 +1880,9 @@ test("ordinary workspace replies skip project rules; batched technical research 
   assert.deepEqual(workspaceTurn.text.format.schema.properties.action.enum, ["reply"]);
   assert.ok(!workspaceTurn.tools.find(t => t.name === "operate_workspace").parameters.properties.name.enum.includes("write_description"));
 
+  let sourceIndex = 0;
   const batch = size => () => call("read_avr_documentation", { requests: Array.from({length: size}, () =>
-    ({ operation: "catalog", documentId: "", sectionId: "", page: 0, url: "", query: "", gap: "" })) });
+    ({ operation: "read", documentId: corpus.documents[sourceIndex++].id, sectionId: "", page: 0, url: "", query: "", gap: "" })) });
   results.push(() => call("use_project_rules"), batch(4), batch(4), batch(4), batch(1),
     () => call("use_project_rules"), () => envelope(chatReply("The references have been checked.")));
   const progress = [];
@@ -1886,14 +1895,25 @@ test("ordinary workspace replies skip project rules; batched technical research 
     const authoritative = i === 1 || i === 6;
     for (const rule of corpus.initialRules) assert.equal(body.instructions.includes(rule.text), authoritative);
     if (i >= 2 && i < 6) {
-      assert.equal(body.tool_choice, "required");
+      assert.equal(body.tool_choice.mode, "required");
       assert.equal(body.text, undefined);
-      assert.deepEqual(body.tools.map(tool => tool.name), ["read_avr_documentation", "use_project_rules"]);
+      assert.deepEqual(body.tool_choice.tools.map(tool => tool.name), ["read_avr_documentation", "use_project_rules"]);
+      assert.deepEqual(body.tools, bodies[1].tools);
     }
   }
   assert.equal(bodies[6].input.filter(item => item.type === "function_call_output" && JSON.parse(item.output).results).length, 4);
   const instructionBytes = bodies.reduce((sum, body) => sum + Buffer.byteLength(body.instructions), 0);
   assert.ok(instructionBytes < Buffer.byteLength(bodies[1].instructions) * 3);
+  assert.equal(result.referenceState.sources.length, 13);
+  results.push(() => call("use_project_rules"), () => envelope(chatReply("Reused the existing sources.")));
+  const next = await s.processChat({ ...request, message: "Reuse the sources for this project.", referenceHistory: [result.referenceState] });
+  assert.equal(next.message, "Reused the existing sources.");
+  const restored = bodies.at(-1).input.filter(item => item.type === "function_call_output")
+    .map(item => JSON.parse(item.output)).find(item => item.previousReferences);
+  assert.equal(restored.previousReferences.availableSources.length, 13);
+  assert.ok(restored.previousReferences.results.some(item => item.results[0].text.includes("Reference fact")));
+  assert.equal(JSON.parse(bodies.at(-1).input.findLast(item => item.role === "user").content).message,
+    "Reuse the sources for this project.");
 });
 
 test("offered chat schema matches actual open question IDs and legal answer choices", () => {
@@ -1940,9 +1960,103 @@ test("a premature research draft never appears in the chat while restoring full 
   const result = await s.processChat({ ...input(), history: [], message: "Review the project.", dialogueVersion: 2 },
     { onMessageDelta: delta => deltas.push(delta), onCommentary: update => comments.push(update.text) });
   assert.equal(bodies.length, 3);
-  assert.equal(bodies[1].tool_choice, "required");
+  assert.equal(bodies[1].tool_choice.mode, "required");
   assert.equal(bodies[2].instructions, bodies[0].instructions);
   assert.equal(result.message, "Reviewed result.");
   assert.deepEqual(deltas, ["Reviewed result."]);
   assert.ok(comments.includes("Found the source."));
+});
+
+test("later documentation waves return to research with stable tool definitions and append-only history", async () => {
+  const bodies = [];
+  const documents = Array.from({ length: 3 }, (_, index) => ({ id: `Reference/${index}.md`, title: `Reference ${index}`,
+    text: `Reference fact ${index}.`, sha256: "b".repeat(64) }));
+  let sourceIndex = 0;
+  const steps = ["read_avr_documentation", "use_project_rules", "read_avr_documentation", "read_avr_documentation", "use_project_rules", null];
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), documents }), fetch: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    const name = steps.shift();
+    if (!name) return response(envelope(chatReply("Checked.")));
+    const args = name === "read_avr_documentation" ? { requests: [{ operation: "read", documentId: documents[sourceIndex++].id, sectionId: "", page: 0 }] } : {};
+    return response({ ...envelope(null), output: [{ type: "function_call", name,
+      call_id: "lookup-" + bodies.length, arguments: JSON.stringify(args) }] });
+  } });
+  const result = await s.processChat({ ...input(), message: "Review the technical sources.", history: [], dialogueVersion: 2 });
+  assert.equal(result.message, "Checked.");
+  assert.deepEqual(bodies.map(body => body.instructions.includes("UartDebug3 rules.")), [true, false, true, false, false, true]);
+  for (let index = 1; index < bodies.length; index++) {
+    assert.deepEqual(bodies[index].tools, bodies[0].tools);
+    assert.deepEqual(bodies[index].input.slice(0, bodies[index - 1].input.length), bodies[index - 1].input);
+  }
+});
+
+test("stable tool definitions cannot authorize workspace or checksum actions during research", async () => {
+  for (const name of ["operate_workspace", "hash_avr_snapshots"]) {
+    let calls = 0;
+    const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }), fetch: async () => {
+      const first = !calls++;
+      return response({ ...envelope(null), output: [{ type: "function_call", name: first ? "read_avr_documentation" : name,
+        call_id: "scope-" + calls, arguments: JSON.stringify(first ? { requests: [{ operation: "catalog" }] } : { texts: ["C"] }) }] });
+    } });
+    await assert.rejects(s.processChat({ ...input(), message: "AI-2: Review the sources.", history: [], dialogueVersion: 2,
+      workspace: { controls: ["open_projects"] }, requestSource: "message" }), error =>
+      ["documentation_limit_reached", "snapshot_tool_unavailable"].includes(error.code));
+  }
+});
+
+test("repeated research handoffs leave room for a final reply within the provider-response limit", async () => {
+  const { MAX_PROVIDER_RESPONSES } = require("../backend/avr-ai-limits");
+  let calls = 0;
+  const documents = Array.from({ length: 24 }, (_, index) => ({ id: `Reference/${index}.md`, title: `Reference ${index}`,
+    text: `Reference fact ${index}.`, sha256: "b".repeat(64) }));
+  let sourceIndex = 0;
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), documents }), fetch: async (_url, init) => {
+    calls++;
+    const body = JSON.parse(init.body);
+    const names = body.tool_choice.tools?.map(tool => tool.name) || [];
+    const name = body.tool_choice.mode === "required" ? "use_project_rules"
+      : names.includes("read_avr_documentation") ? "read_avr_documentation" : null;
+    if (!name) return response(envelope(chatReply("Completed from the available references.")));
+    return response({ ...envelope(null), output: [{ type: "function_call", name, call_id: "bounded-" + calls,
+      arguments: JSON.stringify(name === "use_project_rules" ? {} : { requests: [{ operation: "read", documentId: documents[sourceIndex++].id }] }) }] });
+  } });
+  assert.equal((await s.processChat({ ...input(), message: "Review the references.", history: [], dialogueVersion: 2 })).message,
+    "Completed from the available references.");
+  assert.ok(calls <= MAX_PROVIDER_RESPONSES - 4);
+});
+
+test("repeated identical documentation requests stop early and leave an authoritative final response", async () => {
+  let calls = 0;
+  const s = service({ loadKnowledge: knowledgeV3, fetch: async (_url, init) => {
+    calls++;
+    const body = JSON.parse(init.body);
+    if (!body.tool_choice.tools?.some(tool => tool.name === "read_avr_documentation")) {
+      assert.match(body.instructions, /UartDebug3 rules/);
+      return response(envelope(chatReply("The available references are sufficient.")));
+    }
+    return response({ ...envelope(null), output: [{ type: "function_call", name: "read_avr_documentation",
+      call_id: `same-${calls}`, arguments: JSON.stringify({ requests: [{ operation: "catalog" }] }) }] });
+  } });
+  assert.equal((await s.processChat({ ...input(), message: "Review.", history: [], dialogueVersion: 2 })).message,
+    "The available references are sufficient.");
+  assert.equal(calls, 4);
+});
+
+test("authoritative repairs can hash corrected sources while other tools stay disabled", async () => {
+  const bodies = [];
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }),
+    environment: { ...environment, AI_COMPILE_MAX_REPAIR_ATTEMPTS: "1" }, fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (bodies.length === 1) return response(envelope(chatReply("")));
+      if (bodies.length === 2) return response({ ...envelope(null), output: [{ type: "function_call",
+        name: "hash_avr_snapshots", call_id: "repair-sha", arguments: JSON.stringify({ texts: ["corrected C\r\n"] }) }] });
+      return response(envelope(chatReply("Corrected response.")));
+    } });
+  assert.equal((await s.processChat({ ...input(), history: [], message: "Review.", dialogueVersion: 2 })).message, "Corrected response.");
+  assert.deepEqual(bodies[1].tools, bodies[0].tools);
+  assert.deepEqual(bodies[1].tool_choice.tools.map(tool => tool.name), ["hash_avr_snapshots"]);
+  const hashResult = JSON.parse(bodies[2].input.find(item => item.type === "function_call_output" && item.call_id === "repair-sha").output);
+  assert.equal(hashResult.hashes[0].sha256, createHash("sha256").update("corrected C\r\n").digest("hex"));
 });
