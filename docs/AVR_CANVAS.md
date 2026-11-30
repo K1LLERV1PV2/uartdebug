@@ -30,6 +30,8 @@ The browser displays the specification read-only. Request a revision through cha
 
 The version 2 chat contract keeps the selected draft or project's private information model during proposal and agreement. The C implementation is generated upon user instruction. ZIP export includes the actual YAML model and stores structured discussion in `.uartdebug-dialogue.json`. Import restores the project records and the original bytes of a complete reference group.
 
+The specification pane supports text selection, copying and keyboard scrolling. Searching from chat highlights the matching text. In a new project, the welcome message and the Description guide are centered in their available panes. The guide retains its paragraph alignment and the spacing in the wiring diagram.
+
 The assistant can inspect the current workspace and request named `operate_workspace` actions. Searches use current page contents and can jump to a matching location. Ordinary Description edits use `write_description` and work before C exists. Standard project, notification and editor controls retain their ordinary handlers, account access and browser permission requirements.
 
 New and edited functional headings start with their block number, as in `## 1 Inputs`, `### 1.1 Button` and `#### 1.1.1 Debounce`. The project title and workflow headings for continuation or new task input are unnumbered. YAML uses the heading titles without their block numbers. Older tasks with trailing numbers can still be read and compiled.

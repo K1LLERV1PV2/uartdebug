@@ -74,12 +74,14 @@ async function keyboardFocusEditor(page, surface) {
   await page.locator(surface.keyboardEntry).focus();
   for (let count = 0; count < 8; count += 1) {
     await page.keyboard.press("Tab");
-    if (await page.locator(`${surface.frame} .CodeMirror`).evaluate(element => element.classList.contains("CodeMirror-focused"))) return;
+    if (await page.locator(surface.frame).evaluate(frame =>
+      frame.querySelector("[role='document']:focus, .CodeMirror-focused"))) return;
   }
   throw new Error(`Keyboard traversal did not enter the ${surface.name} editor`);
 }
 
 test("all editor surfaces inherit the same frame and focus contract for mouse and keyboard editing", async ({ page }, testInfo) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await open(page);
   await blurEditors(page);
   const base = await frameStyle(page, surfaces[0]);
@@ -94,7 +96,11 @@ test("all editor surfaces inherit the same frame and focus contract for mouse an
   for (const surface of surfaces) {
     const cm = page.locator(`${surface.frame} .CodeMirror`);
     await cm.locator(".CodeMirror-lines").click({ position: { x: 40, y: 40 } });
-    await expect(cm).toHaveClass(/CodeMirror-focused/);
+    const reading = surface.name === "specification";
+    if (reading) {
+      await expect(cm.getByRole("document")).toBeFocused();
+      await expect(cm.locator("[contenteditable=true]")).toHaveCount(0);
+    } else await expect(cm).toHaveClass(/CodeMirror-focused/);
     expect(await cm.evaluate(element => getComputedStyle(element.CodeMirror.getInputField()).outlineStyle),
       `${surface.name}: focus belongs to its frame, with no extra outline over the text`).toBe("none");
     const mouseFocus = await frameStyle(page, surface);
@@ -113,8 +119,21 @@ test("all editor surfaces inherit the same frame and focus contract for mouse an
         ? getComputedStyle(editor.getInputField()).caretColor
         : getComputedStyle(element.querySelector(".CodeMirror-cursor")).borderLeftColor;
     });
-    await page.keyboard.press(surface.name === "specification" ? "Shift+ArrowUp" : "Shift+Home");
-    await expect.poll(() => cm.evaluate(element => element.CodeMirror.getSelection())).not.toBe("");
+    if (reading) {
+      const lastLine = cm.locator("pre.CodeMirror-line").filter({ hasText: "Paragraph 109:" });
+      await lastLine.dblclick({ position: { x: 24, y: 8 } });
+      const selectedText = await page.evaluate(() => window.getSelection().toString());
+      expect(selectedText.trim()).toBe("Paragraph");
+      await page.keyboard.press("Control+c");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(selectedText);
+      expect(await cm.evaluate(node => node.CodeMirror.getCursor())).toMatchObject({ line: 0, ch: 0 });
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Control+c");
+      expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n")).toBe(markdown);
+    } else {
+      await page.keyboard.press("Shift+Home");
+      await expect.poll(() => cm.evaluate(element => element.CodeMirror.getSelection())).not.toBe("");
+    }
     if (await cm.evaluate(element => element.CodeMirror.getOption("inputStyle") === "contenteditable")) {
       await expect.poll(() => page.evaluate(() => window.getSelection()?.toString() || "")).not.toBe("");
     }
@@ -212,7 +231,10 @@ test("native Markdown fallbacks use the same frame, focus, text and scroll styli
     await expect(page.locator(`${surface.frame} .CodeMirror`)).toHaveCount(0);
     const input = page.locator(surface.input);
     const locked = surface.input === "#projectInstructionEditor";
-    await expect(input).toBeEditable({ editable: !locked });
+    if (locked) {
+      await expect(input).toHaveAttribute("role", "document");
+      await expect(input).toHaveJSProperty("isContentEditable", false);
+    } else await expect(input).toBeEditable();
     if (!base) base = await frameStyle(page, surface);
     else expect(await frameStyle(page, surface)).toEqual(base);
     await input.click();
@@ -229,7 +251,7 @@ test("native Markdown fallbacks use the same frame, focus, text and scroll styli
     await page.keyboard.press("Control+End");
     await page.keyboard.insertText("\nFallback edit");
     if (locked) {
-      await expect(input).toHaveValue(markdown);
+      await expect(input).toHaveText(markdown);
       await input.hover();
       await page.mouse.wheel(0, 850);
     }

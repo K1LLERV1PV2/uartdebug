@@ -17,7 +17,7 @@ const LOOKUP_TOOL = {
   name: "read_avr_documentation",
   strict: true,
   description:
-    "Browse, search and read the pinned repository programming rules, reviewed references and indexed examples. Use UartDebug3 topic IDs to find reviewed file locations, and repository-relative paths to read the text. Use the selected device's DFP definitions for register and symbol searches. Notes, Problems.md, temporary files and unselected Target_Projects are excluded. External HTML requires a prior search across ALL local documents for the same query plus an explicit necessary gap; at most two network requests are allowed.",
+    "Search and read the pinned project rules, hardware references and indexed examples. Read a UartDebug3 topic ID directly for its source text, or read a returned location using its documentId and selector as sectionId (page=0). For longer results use the returned source documentId with nextSectionId. Use registers for the selected device's DFP symbols. External HTML requires an unrestricted local search for the same query and an explicit necessary gap; at most two network requests are allowed.",
   parameters: {
     type: "object",
     additionalProperties: false,

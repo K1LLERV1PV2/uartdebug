@@ -1734,6 +1734,8 @@ main,
 .CodeMirror-focused .CodeMirror-selected,
 .markdown-live-editor .CodeMirror-focused .CodeMirror-code::selection,
 .markdown-live-editor .CodeMirror-focused .CodeMirror-code ::selection,
+.markdown-live-editor [role="document"]:focus ::selection,
+.markdown-live-editor > .markdown-document-source:focus::selection,
 .markdown-live-editor > textarea:focus::selection {
   background: rgba(128, 128, 128, 0.42) !important;
 }
@@ -2384,7 +2386,8 @@ main,
 }
 
 /* Unified CommonMark/GFM live editing surfaces. */
-.markdown-live-editor > textarea {
+.markdown-live-editor > textarea,
+.markdown-live-editor > .markdown-document-source {
   display: block;
   width: 100%;
   height: 100%;
@@ -2402,6 +2405,18 @@ main,
   tab-size: 2;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+.markdown-document-source {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.specification-search-match {
+  color: var(--ui-text);
+  background: var(--ui-surface-strong);
+  box-shadow: inset 0 -2px var(--avr-border-hot);
 }
 
 .markdown-live-editor .CodeMirror {
@@ -3089,18 +3104,37 @@ main,
 .project-chat-thread { grid-area: 2 / 1; padding-block: 4px 16px; overflow-anchor: none; }
 .project-chat-welcome,
 .project-description-placeholder {
-  color: var(--ui-text-muted);
-  font: 400 14px/1.55 var(--ui-font);
+  color: var(--ui-text);
+  font: 400 16px/1.55 var(--ui-font);
   overflow-wrap: anywhere;
 }
-.project-chat-welcome { margin: 4px 0; white-space: pre-line; }
+.project-chat-thread:has(> .project-chat-welcome) {
+  display: flex;
+  flex-direction: column;
+  padding-block: var(--panel-content-inset);
+}
+.project-chat-welcome {
+  flex: none;
+  max-width: 34ch;
+  margin: auto;
+  text-align: center;
+  text-wrap: pretty;
+  white-space: pre-line;
+}
 .project-documentation-live-editor { position: relative; }
 .project-description-placeholder {
   position: absolute;
   inset: 1px;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
   padding: 14px;
   overflow: auto;
+}
+.project-description-intro {
+  flex: none;
+  width: min(100%, 60ch);
+  margin: auto;
 }
 .project-description-placeholder[hidden],
 .project-documentation-live-editor:has(.CodeMirror-focused, textarea:focus) .project-description-placeholder { display: none; }
@@ -3111,8 +3145,8 @@ main,
   padding-block: 6px;
   overflow-x: auto;
   white-space: pre;
-  color: var(--ui-text-soft);
-  font: 12px/1.55 var(--ui-font-mono);
+  color: inherit;
+  font: 14px/1.5 var(--ui-font-mono);
 }
 .project-description-placeholder .wiring-host {
   display: inline-block;

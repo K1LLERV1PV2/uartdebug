@@ -65,6 +65,10 @@ const {
   AVR_COMPILE_SERVER_VERSION,
 } = require("./avr-compiler-contract");
 const { MAX_DOCUMENTATION_LOOKUPS } = require("./avr-ai-limits");
+const {
+  PROJECT_RULES_TOOL, WORKSPACE_REPLY_SCHEMA, WORKSPACE_INSTRUCTIONS, researchInstructions,
+  batchLookupTool, projectDialogueSchema, correctionLabel, lookupFailureLabel,
+} = require("./avr-chat-phases");
 const CONTRACT = "uartdebug-project/v2";
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const MAX_SNAPSHOT_BATCHES = 4;
@@ -616,18 +620,29 @@ function createAvrAiService(options = {}) {
     });
     const pageTool = conversation && input.workspace ? siteControlTool(input.workspace) : null;
     const snapshotsEnabled = input.projectV3 && input.compactModel;
+    const modernChat = input.structuredDialogue && input.dialogueVersion === 2 && input.projectV3;
+    let phase = modernChat && pageTool && !/^AI-[1-9]\d*:/.test(input.message) ? "workspace" : "project";
+    let researchFinished = false;
     let lookups = 0, snapshotBatches = 0, repairAttempts = 0;
+    let correction = null;
     function availableTools() {
-      const localStepAvailable = lookups + snapshotBatches < MAX_DOCUMENTATION_LOOKUPS;
+      const remaining = MAX_DOCUMENTATION_LOOKUPS - lookups - snapshotBatches;
+      const localStepAvailable = remaining > 0;
+      const docs = modernChat ? batchLookupTool(LOOKUP_TOOL, remaining) : LOOKUP_TOOL;
+      if (phase === "workspace") {
+        const controls = input.workspace.controls.filter(name => name !== "write_description");
+        return { tools: [PROJECT_RULES_TOOL, ...(controls.length ? [siteControlTool({ controls })] : [])], tool_choice: "auto" };
+      }
+      if (phase === "research") return { tools: [docs, PROJECT_RULES_TOOL], tool_choice: "required" };
       const tools = [
-        ...(localStepAvailable && !repairAttempts ? [LOOKUP_TOOL] : []),
+        ...(localStepAvailable && !repairAttempts ? [docs] : []),
         ...(localStepAvailable && snapshotsEnabled && snapshotBatches < MAX_SNAPSHOT_BATCHES ? [SNAPSHOT_TOOL] : []),
         ...(pageTool && !repairAttempts ? [pageTool] : []),
       ];
       return { tools, tool_choice: tools.length ? "auto" : "none" };
     }
     function continueToolRequest(call, response, result) {
-      return { ...request, ...availableTools(),
+      return { ...request,
         input: [...request.input, ...response.output,
           { type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) }] };
     }
@@ -661,11 +676,22 @@ function createAvrAiService(options = {}) {
           type: "json_schema",
           name: conversation ? "uartdebug_conversation" : "uartdebug_project",
           strict: true,
-          schema: input.structuredDialogue && input.dialogueVersion === 2 ? CHAT_DIALOGUE_OUTPUT_SCHEMA :
+          schema: modernChat ? projectDialogueSchema(CHAT_DIALOGUE_OUTPUT_SCHEMA, input) :
+            input.structuredDialogue && input.dialogueVersion === 2 ? CHAT_DIALOGUE_OUTPUT_SCHEMA :
             input.structuredDialogue ? TASK_DIALOGUE_OUTPUT_SCHEMA : conversation ? CHAT_OUTPUT_SCHEMA : CANVAS_OUTPUT_SCHEMA,
         },
       },
     };
+    const fullInstructions = request.instructions;
+    const projectResponseFormat = request.text;
+    function preparePhase() {
+      request.instructions = phase === "workspace" ? WORKSPACE_INSTRUCTIONS
+        : phase === "research" ? researchInstructions(knowledge) : fullInstructions;
+      if (phase === "workspace") request.text = { format: { ...projectResponseFormat.format, schema: WORKSPACE_REPLY_SCHEMA } };
+      else if (phase === "research") delete request.text;
+      else request.text = projectResponseFormat;
+      Object.assign(request, availableTools());
+    }
     const safety =
       normalizeSafetyIdentifier(context.safetyIdentifier) ||
       cfg.safetyIdentifier;
@@ -681,6 +707,70 @@ function createAvrAiService(options = {}) {
     let repairCanvas = null;
     const stages = [],
       references = [];
+    async function readDocumentation(args) {
+      const stage = await beginProgressStage(context, stages, {
+        id: "documentation",
+        attempt: lookups + 1,
+        label: { catalog: "Browsing local documentation", search: "Searching local project documentation",
+          read: "Reading local documentation", registers: "Checking local device registers",
+          external: "Reading official Microchip documentation" }[args.operation] || "Reading documentation",
+      });
+      const result = await lookup.lookup(args);
+      lookups++;
+      await finishProgressStage(
+        context,
+        stage,
+        result.ok ? "completed" : "failed",
+        result.ok ? { label: { catalog: "Local documentation index loaded", search: "Local documentation search completed",
+          read: "Local documentation read", registers: "Local device register definitions checked",
+          external: "Official Microchip documentation read" }[args.operation] || "Documentation loaded" }
+          : { errorCode: result.code, label: lookupFailureLabel(result.code) },
+      );
+      if (result.ok && result.operation !== "catalog") {
+        const items =
+          result.operation === "registers"
+            ? [result]
+            : [
+                ...(result.results || [result]),
+                ...(result.materialResults || []),
+              ];
+        for (const item of items) {
+          const reference = {
+            url: item.sourceUrl || item.url,
+            title:
+              item.title ||
+              (item.mcu
+                ? `${item.mcu} DFP register definitions`
+                : undefined),
+            sourceId: item.sourceId,
+            documentId: item.documentId,
+            revision: item.revision,
+            page: item.page,
+            sectionIds: item.sectionIds,
+            sha256: item.sha256,
+            origin: result.origin,
+            digestScope: item.digestScope,
+            verification:
+              item.verification || result.verification || "source-only",
+            reviewStatus: item.reviewStatus,
+            atdfMember: item.atdfMember,
+            atdfSha256: item.atdfSha256,
+            startLine: item.startLine,
+            endLine: item.endLine,
+            sectionTitle: item.sectionTitle,
+            kind: item.kind,
+          };
+          if (
+            !references.some(
+              (previous) =>
+                JSON.stringify(previous) === JSON.stringify(reference),
+            )
+          )
+            references.push(reference);
+        }
+      }
+      return result;
+    }
     async function callModel(body, stageId) {
       body.max_output_tokens = cfg.maxOutputTokens;
       const metered = typeof context.reserveBudget === "function";
@@ -725,7 +815,7 @@ function createAvrAiService(options = {}) {
       const stage = await beginProgressStage(context, stages, {
         id: stageId,
         attempt: calls + 1,
-        label: stageId === "repair" ? nextStep === "compiler-repair" ? "Repairing compiler errors" : "Correcting the response after validation"
+        label: stageId === "repair" ? nextStep === "compiler-repair" ? "Repairing compiler errors" : correction
           : conversation ? "Analyzing the request" : input.operation === "generate" ? "Generating project code and resources"
             : input.operation === "describe" ? "Writing code documentation" : "Reviewing the specification",
       });
@@ -742,14 +832,15 @@ function createAvrAiService(options = {}) {
           timeoutMs: cfg.timeoutMs,
           requestBody: body,
           ...(conversation && (typeof context.onMessageDelta === "function" || typeof context.onCommentary === "function") ? {
-            onMessageDelta: context.onMessageDelta,
-            onMessageReset: context.onMessageReset,
+            onMessageDelta: phase === "research" ? () => {} : context.onMessageDelta,
+            onMessageReset: phase === "research" ? undefined : context.onMessageReset,
             onCommentary: typeof context.onCommentary === "function" ? update => context.onCommentary({
               id: `model-${calls}:${update.id}`,
               text: update.text,
             }) : undefined,
             resetAtStart: stageId === "repair",
             async onAction(action) {
+              if (phase === "research") return;
               streamedAction = action;
               if (stageId === "repair") return;
               stage.label = { reply: "Writing a response", clarify: "Reviewing the specification",
@@ -767,7 +858,7 @@ function createAvrAiService(options = {}) {
         await finishProgressStage(context, stage, stopped ? "failed" : "completed", {
           label: stopped ? "Response generation stopped"
             : (response?.output || []).some(item => item.type === "function_call") ? stageId === "repair" ? "Repair step prepared a tool request" : "Prepared a tool request"
-              : stageId === "repair" ? nextStep === "compiler-repair" ? "Compiler repair draft prepared" : "Corrected response draft prepared"
+              : stageId === "repair" ? nextStep === "compiler-repair" ? "Compiler repair draft prepared" : correction
               : ({ reply: "Response draft written", clarify: "Specification draft reviewed", generate: "Project draft generated",
                 describe: "Documentation draft written" }[streamedAction] || "Response draft prepared"),
         });
@@ -783,6 +874,7 @@ function createAvrAiService(options = {}) {
     }
     try {
       while (true) {
+        preparePhase();
         const response = await callModel(
           request,
           repairAttempts ? "repair" : "generation",
@@ -791,6 +883,14 @@ function createAvrAiService(options = {}) {
           (item) => item.type === "function_call",
         );
         if (toolCalls.length) {
+          if (toolCalls.length === 1 && toolCalls[0].name === PROJECT_RULES_TOOL.name && phase !== "project") {
+            if (["failed", "incomplete"].includes(response.status) || toolCalls[0].status === "incomplete")
+              fail(502, "ai_response_failed", "The requested project work could not start.");
+            if (phase === "research") researchFinished = true;
+            phase = "project";
+            request = continueToolRequest(toolCalls[0], response, { projectRules: "supplied in full in instructions" });
+            continue;
+          }
           if (toolCalls.length === 1 && toolCalls[0].name === SNAPSHOT_TOOL.name) {
             const call = toolCalls[0];
             if (!request.tools.some(tool => tool.name === SNAPSHOT_TOOL.name) ||
@@ -808,7 +908,8 @@ function createAvrAiService(options = {}) {
               fail(502, "invalid_workspace_action", "The workspace action was incomplete. Try again.");
             let plan;
             try { plan = JSON.parse(toolCalls[0].arguments); } catch {}
-            if (!plan || !input.workspace.controls.includes(plan.name) || typeof plan.value !== "string" ||
+            const offered = request.tools.find(tool => tool.name === pageTool.name)?.parameters.properties.name.enum;
+            if (!plan || !offered?.includes(plan.name) || typeof plan.value !== "string" ||
                 Buffer.byteLength(plan.value) > (plan.name === "write_description" ? 128 * 1024 : 1024) ||
                 typeof plan.projectId !== "string" || (plan.projectId && !input.workspace.projects.some(p => p.id === plan.projectId)) ||
                 typeof plan.message !== "string" || !plan.message.trim() || Buffer.byteLength(plan.message) > 16384) {
@@ -839,70 +940,32 @@ function createAvrAiService(options = {}) {
               "Invalid documentation lookup arguments.",
             );
           }
-          const stage = await beginProgressStage(context, stages, {
-            id: "documentation",
-            attempt: lookups + 1,
-            label: { catalog: "Browsing local documentation", search: "Searching local project documentation",
-              read: "Reading local documentation", registers: "Checking local device registers",
-              external: "Reading official Microchip documentation" }[args.operation] || "Reading documentation",
-          });
-          const result = await lookup.lookup(args);
-          lookups++;
-          await finishProgressStage(
-            context,
-            stage,
-            result.ok ? "completed" : "failed",
-            result.ok ? { label: { catalog: "Local documentation index loaded", search: "Local documentation search completed",
-              read: "Local documentation read", registers: "Local device register definitions checked",
-              external: "Official Microchip documentation read" }[args.operation] || "Documentation loaded" }
-              : { errorCode: result.code, label: "Documentation lookup did not complete" },
-          );
-          if (result.ok && result.operation !== "catalog") {
-            const items =
-              result.operation === "registers"
-                ? [result]
-                : [
-                    ...(result.results || [result]),
-                    ...(result.materialResults || []),
-                  ];
-            for (const item of items) {
-              const reference = {
-                url: item.sourceUrl || item.url,
-                title:
-                  item.title ||
-                  (item.mcu
-                    ? `${item.mcu} DFP register definitions`
-                    : undefined),
-                sourceId: item.sourceId,
-                documentId: item.documentId,
-                revision: item.revision,
-                page: item.page,
-                sectionIds: item.sectionIds,
-                sha256: item.sha256,
-                origin: result.origin,
-                digestScope: item.digestScope,
-                verification:
-                  item.verification || result.verification || "source-only",
-                reviewStatus: item.reviewStatus,
-                atdfMember: item.atdfMember,
-                atdfSha256: item.atdfSha256,
-                startLine: item.startLine,
-                endLine: item.endLine,
-                sectionTitle: item.sectionTitle,
-                kind: item.kind,
-              };
-              if (
-                !references.some(
-                  (previous) =>
-                    JSON.stringify(previous) === JSON.stringify(reference),
-                )
-              )
-                references.push(reference);
-            }
+          const batch = Array.isArray(args?.requests);
+          const queries = batch ? args.requests : [args];
+          const remaining = MAX_DOCUMENTATION_LOOKUPS - lookups - snapshotBatches;
+          if ((batch && !modernChat) || !queries.length || queries.length > Math.min(6, remaining) ||
+              queries.some(query => !query || typeof query !== "object" || Array.isArray(query))) {
+            fail(502, "invalid_documentation_request", "The documentation request exceeds the available batch or lookup budget.");
           }
+          const results = [];
+          for (const query of queries) results.push(await readDocumentation(query));
+          const result = batch ? { results } : results[0];
+          if (modernChat && !researchFinished && lookups + snapshotBatches < MAX_DOCUMENTATION_LOOKUPS) phase = "research";
+          else { phase = "project"; researchFinished = true; }
           request = continueToolRequest(call, response, result);
           nextStep = "documentation-continuation";
-          previousErrorCode = result.ok ? null : result.code;
+          previousErrorCode = results.find(item => !item.ok)?.code || null;
+          continue;
+        }
+        if (phase === "research") {
+          if (["failed", "incomplete"].includes(response.status) ||
+              response.output?.some(item => item.content?.some?.(part => part.type === "refusal"))) {
+            parseStructuredOutput(response);
+          }
+          // Even if the provider ends the tool-only phase early, gathered
+          // evidence survives and only the authoritative phase may answer.
+          researchFinished = true;
+          phase = "project";
           continue;
         }
         let output;
@@ -912,6 +975,13 @@ function createAvrAiService(options = {}) {
         const validationStage = await beginProgressStage(context, stages, { id: "validation", attempt: calls });
         try {
           const parsed = parseStructuredOutput(response);
+          if (phase === "workspace" && parsed?.action !== "reply") {
+            // A provider may emit project content despite the reply-only schema.
+            // Discard that draft and restore authority before any artifact work.
+            await finishProgressStage(context, validationStage, "completed", { label: "Project rules required" });
+            phase = "project";
+            continue;
+          }
           if (conversation) {
             outputOperation = { reply: "chat", clarify: "analyze", generate: "generate", describe: "describe" }[parsed?.action];
             if (input.requestSource === "review" && ["generate", "describe"].includes(outputOperation))
@@ -986,7 +1056,10 @@ function createAvrAiService(options = {}) {
             };
           }
         } catch (error) {
-          await finishProgressStage(context, validationStage, "failed", { errorCode: error.code || "invalid_ai_response" });
+          const validationCode = /^[a-z_]{1,64}$/.test(error.code) ? error.code : "invalid_ai_response";
+          correction = correctionLabel(error);
+          await finishProgressStage(context, validationStage, "failed", { errorCode: validationCode });
+          context.onValidationFailure?.({ reason: correction, code: validationCode });
           if (
             [
               "ai_refusal",
@@ -1011,7 +1084,9 @@ function createAvrAiService(options = {}) {
                   repairAttempt: repairAttempts,
                   validationError: { code: error.code, message: error.message },
                   instruction:
-                    input.structuredDialogue
+                    input.structuredDialogue && input.dialogueVersion === 2
+                      ? "Repair the reported field within the same authorized action. Return only new dialogue records, not history. The server preserves earlier answers and assigns IDs. For an explicit AI-N answer acknowledge only that still-open ID; leave replaces empty on new records. Use the resulting level-3 heading number for agreed requirements and decisions. For a named project with target, include the compact model when required. Apply the prescribed specification format directly. Do not ask the user to choose Markdown syntax, heading numbering, YAML structure or file naming conventions."
+                      : input.structuredDialogue
                       ? "Correct the response within the same authorized action. Put new questions and decisions in canvas.dialogue and acknowledge only user-answered records. Preserve the agreed Markdown during UartDebug3 generation and preserve it during description. Never fabricate verification."
                       : input.dialogueV3
                       ? "Correct the response within the same authorized action and artifact format. Use clarify with the complete task Markdown for questions and decisions in AI-N dialogue. Preserve the agreed task during UartDebug3 generation and preserve it during description. Never fabricate checksums or verification."

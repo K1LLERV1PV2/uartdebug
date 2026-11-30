@@ -1410,7 +1410,7 @@ test("completed usage preserves concurrent holds across current-device, source-d
 });
 
 test("short, legacy and maximum provider histories settle with stable ordered identities", async (t) => {
-  assert.equal(MAX_PROVIDER_RESPONSES, 27);
+  assert.equal(MAX_PROVIDER_RESPONSES, 29);
   for (const count of [4, 13, MAX_PROVIDER_RESPONSES]) {
     await t.test(`${count} responses`, async () => {
       const {service, oauthClient} = makeService({freeDeviceGrantCredits: "100"});

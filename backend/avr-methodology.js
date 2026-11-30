@@ -1,5 +1,7 @@
 "use strict";
 
+const { parseDocument, isMap } = require("yaml");
+
 // An in-memory index of pinned repository text. Reading never executes source
 // content or resolves arbitrary paths supplied by the model.
 const CONTENT_LIMIT = 12000;
@@ -21,10 +23,10 @@ function searchExcerpt(text, wanted) {
   return bytes.subarray(0, end).toString("utf8");
 }
 
-function sectionsOf(document) {
+function sectionsOf(document, { startByte = 0, startLine = 1, selector = null } = {}) {
   const input = Buffer.from(document.text, "utf8");
   const sections = [];
-  let offset = 0, line = 1;
+  let offset = 0, line = startLine;
   while (offset < input.length) {
     let end = Math.min(input.length, offset + CONTENT_LIMIT);
     if (end < input.length) {
@@ -35,18 +37,62 @@ function sectionsOf(document) {
     const text = input.subarray(offset, end).toString("utf8");
     const lineCount = (text.match(/\n/g) || []).length;
     const heading = /^#{1,6}\s+(.+)$/m.exec(text)?.[1]?.trim();
-    sections.push({ id: `${document.id}:B${offset}`, title: heading || document.title,
-      startByte: offset, endByte: end, startLine: line, endLine: line + lineCount, text });
+    const id = selector === null ? `${document.id}:B${offset}` : (offset ? `@${sections.length}:${selector}` : selector);
+    sections.push({ id, title: selector || heading || document.title,
+      startByte: startByte + offset, endByte: startByte + end, startLine: line, endLine: line + lineCount, text });
     offset = end; line += lineCount;
   }
   if (!sections.length) sections.push({ id: `${document.id}:B0`, title: document.title,
     startByte: 0, endByte: 0, startLine: 1, endLine: 1, text: "" });
   return sections;
 }
+
+function markdownHeadingRange(text, selector) {
+  let fence = "", range = null, depth = 0;
+  for (const line of text.matchAll(/^[^\n]+/gm)) {
+    const content = line[0].replace(/\r$/, "");
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+      continue;
+    }
+    const heading = !fence && /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(content);
+    if (!heading) continue;
+    if (range && range[1] === text.length && heading[1].length <= depth) range[1] = line.index;
+    if (heading[2].trim().replace(/[ \t]+#+$/, "").trimEnd() !== selector) continue;
+    if (range) return null;
+    range = [line.index, text.length];
+    depth = heading[1].length;
+  }
+  return range;
+}
+
+function yamlFieldRange(document, selector) {
+  document.yamlTree ??= parseDocument(document.text, { prettyErrors: false });
+  if (document.yamlTree.errors.length) return null;
+  let node = document.yamlTree.contents, pair;
+  for (const key of selector.split(".")) {
+    if (!isMap(node)) return null;
+    pair = node.items.find(item => item.key?.value === key);
+    if (!pair) return null;
+    node = pair.value;
+  }
+  return pair?.key?.range ? [pair.key.range[0], (node || pair.key).range[2]] : null;
+}
 function createMaterialIndex({ documents = [], version = "", indexTopics = [] } = {}) {
   const all = documents.map((document) => ({ ...document, sections: sectionsOf(document) }));
   const byId = new Map(all.map((document) => [document.id, document]));
   const topicById = new Map(indexTopics.map(topic => [topic.id, topic]));
+  // The pinned index identifies the same section with a heading or a YAML path.
+  // Keep these scoped to their own document, including when titles repeat across files.
+  for (const topic of indexTopics) {
+    for (const { documentId, kind, selector } of topic.locations) {
+      const document = byId.get(documentId);
+      if (!document || !selector || kind === "file") continue;
+      (document.selectors ??= new Map()).set(selector, kind);
+    }
+  }
   if (byId.size !== all.length) throw Error("Duplicate canonical material document ID");
   const error = (code, message) => ({ ok: false, origin: "local", code, message });
   const metadata = (document) => ({ id: document.id, documentId: document.id,
@@ -63,6 +109,16 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
   });
   const indexedTopic = (topic) => ({ documentId: topic.id, title: topic.title, kind: topic.kind,
     reviewStatus: topic.status, locations: topic.locations.slice(0, 8) });
+  function indexedSections(document, selector) {
+    const kind = document.selectors?.get(selector);
+    if (!kind) return [];
+    const range = kind === "markdown_heading" ? markdownHeadingRange(document.text, selector) : yamlFieldRange(document, selector);
+    if (!range || range[1] <= range[0]) return [];
+    const before = document.text.slice(0, range[0]);
+    return sectionsOf({ ...document, text: document.text.slice(...range) }, {
+      selector, startByte: Buffer.byteLength(before), startLine: 1 + (before.match(/\n/g) || []).length,
+    });
+  }
   function searchTopics(query, wanted) {
     const exact = String(query).trim().toLowerCase();
     return indexTopics.map(topic => {
@@ -80,8 +136,18 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
     const topic = topicById.get(documentId);
     if (topic && ["read", "catalog"].includes(operation)) {
       if (args.page || sectionId) return error("local_section_unknown", "Use an indexed file location to read content, with page set to 0.");
-      return { ok: true, origin: "local", operation, coverage: "repository-index-locations",
-        topic: indexedTopic(topic), results: [], notice: NOTICE };
+      const entry = indexedTopic(topic);
+      if (operation === "catalog") return { ok: true, origin: "local", operation,
+        coverage: "repository-index-locations", topic: entry, results: [], notice: NOTICE };
+      // Prefer an authored explanation; exact YAML and file locations remain available.
+      for (const kind of ["markdown_heading", "yaml", "file"]) {
+        for (const location of topic.locations) {
+          if (location.kind !== kind) continue;
+          const read = lookup({ operation: "read", documentId: location.documentId, sectionId: kind === "file" ? "" : location.selector });
+          if (read.ok) return { ...read, topic: entry };
+        }
+      }
+      return { ...error("local_section_unknown", "The indexed selectors could not be resolved. Read the indicated file or search for the topic."), topic: entry };
     }
     const document = byId.get(documentId);
     const directory = documentId.endsWith("/") && !document ? documentId : "";
@@ -106,16 +172,22 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
       return { ...base, coverage: "catalog", documents: listed,
         nextSectionId: offset + listed.length < candidates.length ? `catalog:${offset + listed.length}` : null };
     }
-    const section = document?.sections.find((item) => item.id === sectionId);
+    let sections = document?.sections;
+    let section = sections?.find((item) => item.id === sectionId);
+    if (!section && document && sectionId && operation === "read") {
+      const continuation = /^@(\d+):([\s\S]+)$/.exec(sectionId);
+      sections = indexedSections(document, continuation ? continuation[2] : sectionId);
+      section = sections.find(item => item.id === sectionId);
+    }
     if (sectionId && !section) return error("local_section_unknown", "Choose a section ID from this document's catalog.");
     if (operation === "catalog") return { ...base, coverage: "catalog", document: metadata(document),
       sections: (section ? [section] : document.sections).map(({ text, ...item }) => item) };
     if (operation === "read") {
       if (!document) return error("local_document_required", "Choose a local document to read.");
       const selected = section || document.sections[0];
-      const index = document.sections.indexOf(selected);
+      const index = sections.indexOf(selected);
       return { ...base, coverage: "repository-source-lines", results: [summarize(document, selected)],
-        nextSectionId: document.sections[index + 1]?.id || null };
+        nextSectionId: sections[index + 1]?.id || null };
     }
     const wanted = terms(args.query);
     if (!wanted.length) return error("local_query_required", "Use a specific coding topic, register, function or operating condition.");

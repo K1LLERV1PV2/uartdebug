@@ -1850,3 +1850,99 @@ test("workspace controls use the active Description and return an action for the
   action.name = "unavailable";
   await assert.rejects(ai.processChat(raw), error => error.code === "invalid_workspace_action");
 });
+test("ordinary workspace replies skip project rules; batched technical research restores every rule before final output", async () => {
+  const corpus = knowledgeV3();
+  const lengths = [16704, 35532, 102444, 68578, 46];
+  corpus.initialRules = corpus.initialRules.map((rule, i) => ({ ...rule, text: rule.path.padEnd(lengths[i], "x") }));
+  const request = { ...input(), history: [], dialogueVersion: 2, message: "What can I do here?",
+    workspace: { controls: ["open_projects", "write_description"] } };
+  const bodies = [];
+  const call = (name, args = {}) => ({ ...envelope(null), output: [
+    { type: "function_call", call_id: "call-" + bodies.length, name, arguments: JSON.stringify(args) },
+  ] });
+  const results = [];
+  const s = service({ loadKnowledge: () => corpus, fetch: async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return response(results.shift()());
+  } });
+  results.push(() => envelope(chatReply("I can open Projects.")));
+  assert.equal((await s.processChat(request)).message, "I can open Projects.");
+  const workspaceTurn = bodies.pop();
+  assert.ok(Buffer.byteLength(workspaceTurn.instructions) < 2048);
+  assert.deepEqual(workspaceTurn.text.format.schema.properties.action.enum, ["reply"]);
+  assert.ok(!workspaceTurn.tools.find(t => t.name === "operate_workspace").parameters.properties.name.enum.includes("write_description"));
+
+  const batch = size => () => call("read_avr_documentation", { requests: Array.from({length: size}, () =>
+    ({ operation: "catalog", documentId: "", sectionId: "", page: 0, url: "", query: "", gap: "" })) });
+  results.push(() => call("use_project_rules"), batch(4), batch(4), batch(4), batch(1),
+    () => call("use_project_rules"), () => envelope(chatReply("The references have been checked.")));
+  const progress = [];
+  const result = await s.processChat({ ...request, message: "Review the technical documentation for this project." },
+    { onProgress: stage => progress.push(stage) });
+  assert.equal(result.message, "The references have been checked.");
+  assert.equal(progress.filter(stage => stage.id === "documentation" && stage.status === "completed").length, 13);
+  assert.equal(bodies.length, 7);
+  for (const [i, body] of bodies.entries()) {
+    const authoritative = i === 1 || i === 6;
+    for (const rule of corpus.initialRules) assert.equal(body.instructions.includes(rule.text), authoritative);
+    if (i >= 2 && i < 6) {
+      assert.equal(body.tool_choice, "required");
+      assert.equal(body.text, undefined);
+      assert.deepEqual(body.tools.map(tool => tool.name), ["read_avr_documentation", "use_project_rules"]);
+    }
+  }
+  assert.equal(bodies[6].input.filter(item => item.type === "function_call_output" && JSON.parse(item.output).results).length, 4);
+  const instructionBytes = bodies.reduce((sum, body) => sum + Buffer.byteLength(body.instructions), 0);
+  assert.ok(instructionBytes < Buffer.byteLength(bodies[1].instructions) * 3);
+});
+
+test("offered chat schema matches actual open question IDs and legal answer choices", () => {
+  const { projectDialogueSchema } = require("../backend/avr-chat-phases");
+  const { CHAT_DIALOGUE_OUTPUT_SCHEMA } = require("../backend/avr-canvas-contract");
+  const input = { message: "AI-3: Yes", canvas: { dialogue: [
+    { id: "AI-1", kind: "question", options: ["Yes","No"], answer: "Yes", submitted: true },
+    { id: "AI-2", kind: "question", options: [], answer: "", submitted: false },
+    { id: "AI-3", kind: "question", options: ["Yes","No"], answer: "Yes", submitted: false },
+  ] } };
+  const fields = projectDialogueSchema(CHAT_DIALOGUE_OUTPUT_SCHEMA, input).properties.canvas.anyOf[0].properties;
+  assert.deepEqual(fields.acknowledged.items.enum, ["AI-3"]);
+  assert.equal(fields.acknowledged.maxItems, 1);
+  const [question, next, settled] = fields.dialogue.items.anyOf.map(option => option.properties);
+  assert.deepEqual(question.replaces.enum, ["", "AI-2"]);
+  assert.equal(question.options.minItems, 2);
+  assert.equal(next.options.maxItems, 3);
+  assert.deepEqual(next.block.enum, [""]);
+  assert.equal(settled.options.maxItems, 0);
+  assert.equal(projectDialogueSchema(CHAT_DIALOGUE_OUTPUT_SCHEMA, { message: "Hi", canvas: {} })
+    .properties.canvas.anyOf[0].properties.acknowledged.maxItems, 0);
+});
+test("a premature research draft never appears in the chat while restoring full project rules", async () => {
+  const deltas = [], comments = [], bodies = [];
+  const tool = (name, args) => ({ ...envelope(null), output: [{ type: "function_call", name,
+    call_id: "call_" + bodies.length, arguments: JSON.stringify(args) }] });
+  const s = service({ loadKnowledge: knowledgeV3, fetch: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    let result;
+    if (bodies.length === 1) result = tool("read_avr_documentation", {
+      requests: [{ operation: "catalog", documentId: "", sectionId: "", page: 0, url: "", query: "", gap: "" }],
+    });
+    else {
+      const research = bodies.length === 2;
+      result = envelope(chatReply(research ? "Discarded research draft." : "Reviewed result."));
+      result.output[0].phase = "final_answer";
+      if (research) result.output.unshift({ type: "message", role: "assistant", phase: "commentary",
+        content: [{ type: "output_text", text: "Found the source." }] });
+    }
+    return new Response("data: " + JSON.stringify({ type: "response.completed", response: result }) + "\n\n",
+      { headers: { "Content-Type": "text/event-stream" } });
+  } });
+  const result = await s.processChat({ ...input(), history: [], message: "Review the project.", dialogueVersion: 2 },
+    { onMessageDelta: delta => deltas.push(delta), onCommentary: update => comments.push(update.text) });
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[1].tool_choice, "required");
+  assert.equal(bodies[2].instructions, bodies[0].instructions);
+  assert.equal(result.message, "Reviewed result.");
+  assert.deepEqual(deltas, ["Reviewed result."]);
+  assert.ok(comments.includes("Found the source."));
+});

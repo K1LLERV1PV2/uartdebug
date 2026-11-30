@@ -91,6 +91,22 @@ test("new project shows onboarding until real content is present", async ({ page
   const guide = page.locator("#projectDescriptionPlaceholder");
   await expect(guide).toBeVisible();
   await expect(guide.locator("pre")).toContainText("TX ──[1 kΩ]──┬── PA0/UPDI");
+  const intro = guide.locator(".project-description-intro");
+  for (const element of [welcome, intro]) {
+    const layout = await element.evaluate(node => {
+      const viewport = node.parentElement;
+      const area = viewport.getBoundingClientRect(), box = node.getBoundingClientRect();
+      return { height: box.height, available: viewport.clientHeight, top: box.top - area.top,
+        bottom: area.top + viewport.clientHeight - box.bottom, left: box.left - area.left,
+        right: area.left + viewport.clientWidth - box.right, size: parseFloat(getComputedStyle(node).fontSize),
+        alignment: getComputedStyle(node).textAlign };
+    });
+    expect(layout.size).toBeGreaterThanOrEqual(16);
+    expect(Math.abs(layout.left - layout.right)).toBeLessThan(4);
+    expect(layout.top).toBeGreaterThanOrEqual(0);
+    if (layout.height + 28 < layout.available) expect(Math.abs(layout.top - layout.bottom)).toBeLessThan(3);
+    expect(layout.alignment === "center").toBe(element === welcome);
+  }
   await page.screenshot({ path: testInfo.outputPath("project-onboarding.png") });
   const editor = page.locator("#projectDocumentationScroll .CodeMirror");
   expect(await editor.evaluate(node => node.CodeMirror.getValue())).toBe("");
@@ -1118,6 +1134,7 @@ test("workspace actions read and edit the active Description and open Projects w
   const actions = [
     { name: "write_description", projectId: "", value: "# Wiring\n\nPA0 connects to UPDI." },
     { name: "open_projects", projectId: "", value: "" },
+    { name: "open_specification", projectId: "", value: "PA0" },
   ];
   await page.route("**/api/avr/ai/chat", async route => {
     const request = route.request().postDataJSON();
@@ -1144,6 +1161,13 @@ test("workspace actions read and edit the active Description and open Projects w
   await expect(page.locator("#filesModal")).toBeHidden();
   await expect.poll(() => page.locator("#projectDocumentationEditor").inputValue()).toContain("PA0 connects to UPDI");
   expect(requests).toHaveLength(2);
+  await page.evaluate(() => window.UartDebugAvrAiWorkspace.setInstruction("# Wiring\n\nThe data pin is PA0."));
+  await input.fill("Show me PA0 in the specification.");
+  await input.press("Enter");
+  const reader = page.locator("#projectInstructionDropZone").getByRole("document");
+  await expect(reader).toBeFocused();
+  await expect(reader.locator(".specification-search-match")).toHaveText("PA0");
+  await expect(reader.locator("[contenteditable=true]")).toHaveCount(0);
 });
 
 for (const [width, focus] of [[900, "parity"], [1543, "connect"]]) {

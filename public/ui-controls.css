@@ -25,13 +25,13 @@
 /* Only the actual editable frame takes content focus. A parent panel keeps
    its ordinary border, and header buttons retain their own focus indicators. */
 :where(.ui-panel, .scroll-frame):focus-visible,
-.scroll-frame:has(.CodeMirror-focused, textarea:focus, [contenteditable]:focus) {
+.scroll-frame:has(.CodeMirror-focused, textarea:focus, [contenteditable]:focus, [role="document"]:focus) {
   border-color: var(--ui-panel-focus-border, var(--ui-border-hover));
   outline: none;
   box-shadow: var(--ui-panel-focus-shadow, 0 0 0 3px rgba(70, 255, 120, 0.08));
 }
 
-.scroll-frame .CodeMirror-code[contenteditable]:focus-visible {
+.scroll-frame :is(.CodeMirror-code[contenteditable], [role="document"]):focus-visible {
   outline: none;
 }
 

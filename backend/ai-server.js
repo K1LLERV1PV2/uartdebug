@@ -592,6 +592,8 @@ function createAiHttpServer(options = {}) {
           safetyIdentifier: accessContext?.safetyIdentifier || "",
           compilerReady:
             serviceStatus?.compilerVerification?.ready === true,
+          onValidationFailure: ({ reason, code }) =>
+            log.info?.(`[avr-ai] request=${requestId} validation=${code} category=${JSON.stringify(reason)}`),
           onProgress: ndjsonStarted
             ? (progress) =>
                 sendNdjsonEvent(res, {

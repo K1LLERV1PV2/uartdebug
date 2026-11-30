@@ -138,11 +138,18 @@ function getRuntimeConfig(environment = process.env) {
 // received too. Callers retain their own HTTP and malformed-body contracts.
 async function fetchJsonWithTimeout(fetchImpl, url, options, timeoutMs, readStream = null) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const abort = () => controller.abort();
+  let timeout = setTimeout(abort, timeoutMs);
+  const streamDeadline = readStream ? setTimeout(abort, Math.min(600000, timeoutMs * 4)) : null;
   try {
     const response = await fetchImpl(url, { ...options, signal: controller.signal });
     if (readStream && response.ok && String(response.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase() === "text/event-stream") {
-      return { response, body: await readStream(response), invalidJson: false };
+      // Slow, active generations may outlive the first-response timeout. Bound
+      // total reading as well, including streams that never send a final item.
+      return { response, body: await readStream(response, () => {
+        clearTimeout(timeout);
+        timeout = setTimeout(abort, timeoutMs);
+      }), invalidJson: false };
     }
     let body = null;
     let invalidJson = false;
@@ -159,6 +166,7 @@ async function fetchJsonWithTimeout(fetchImpl, url, options, timeoutMs, readStre
     throw error;
   } finally {
     clearTimeout(timeout);
+    clearTimeout(streamDeadline);
   }
 }
 
@@ -554,7 +562,7 @@ function commentaryId(item, index) {
   return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id) ? id : `item-${sha256(id).slice(0,32)}`;
 }
 
-async function readOpenAiStream(response, { onMessageDelta, onAction, onCommentary }) {
+async function readOpenAiStream(response, { onMessageDelta, onAction, onCommentary, onActivity }) {
   if (!response.body?.getReader) throw streamError();
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let buffer = "", data = [], eventBytes = 0, totalBytes = 0, terminal = null, explicitFinal = false;
@@ -610,6 +618,9 @@ async function readOpenAiStream(response, { onMessageDelta, onAction, onCommenta
     if (payload === "[DONE]") return;
     let event;
     try { event = JSON.parse(payload); } catch { throw streamError(); }
+    if ((typeof event?.delta === "string" && event.delta.length &&
+        /^response\.(?:output_text|function_call_arguments|reasoning(?:_summary)?_text)\.delta$/.test(event.type)) ||
+        (event?.type === "response.output_item.done" && event.item)) onActivity?.();
     if (["response.completed", "response.incomplete", "response.failed"].includes(event?.type)) {
       if (!event.response || typeof event.response !== "object") throw streamError();
       terminal = event.response;
@@ -738,7 +749,7 @@ async function requestOpenAi({ fetchImpl, apiKey, timeoutMs, requestBody, onMess
         "Content-Type": "application/json",
       },
       body: JSON.stringify(streaming ? { ...requestBody, stream: true } : requestBody),
-    }, timeoutMs, streaming ? response => readOpenAiStream(response, { onMessageDelta: sendDelta, onAction, onCommentary }) : null);
+    }, timeoutMs, streaming ? (response, onActivity) => readOpenAiStream(response, { onMessageDelta: sendDelta, onAction, onCommentary, onActivity }) : null);
   } catch (error) {
     if (error?.name === "AbortError") {
       throw new AiServiceError(
