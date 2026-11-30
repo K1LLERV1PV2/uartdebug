@@ -328,3 +328,43 @@ test("commentary delivery errors leave final preview, terminal usage and legacy 
   assert.equal(parseStructuredOutput(result).message, "Final");
   assert.equal(extractOpenAiMetering(result, "gpt-6.1-sol", { strict: true }).usage.totalTokens, 13);
 });
+test("stream timeout follows meaningful provider activity, ignores heartbeat comments and has a hard deadline", async t => {
+  for (const scenario of ["active", "heartbeat", "absolute"]) {
+    await t.test(scenario, async t => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const ready = () => new Promise(resolve => setImmediate(resolve));
+      let writer;
+      const pending = requestOpenAi({
+        apiKey: "test-only", timeoutMs: 100, requestBody: {}, onMessageDelta() {},
+        fetchImpl: async (_url, { signal }) => new Response(new ReadableStream({
+          start(controller) {
+            writer = controller;
+            signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        }), { headers: { "Content-Type": "text/event-stream" } }),
+      });
+      const expected = scenario === "active" ? pending : assert.rejects(pending, { code: "openai_timeout" });
+      await ready();
+      const send = data => writer.enqueue(new TextEncoder().encode(data));
+      const activity = () => send(eventFrame({ type: "response.function_call_arguments.delta", delta: "x" }));
+      if (scenario === "heartbeat") {
+        t.mock.timers.tick(70);
+        send(": heartbeat\n\n"); await ready();
+        t.mock.timers.tick(31);
+      } else {
+        const pulses = scenario === "active" ? 2 : 5;
+        for (let i = 0; i < pulses; i++) {
+          t.mock.timers.tick(75);
+          activity();
+          await ready();
+        }
+        if (scenario === "absolute") t.mock.timers.tick(26);
+        else {
+          send(eventFrame({ type: "response.completed", response: { id: "resp_ok", status: "completed", output: [] } }));
+          writer.close();
+        }
+      }
+      await expected;
+    });
+  }
+});

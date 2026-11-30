@@ -683,13 +683,13 @@ function createAvrAiService(options = {}) {
       },
     };
     const fullInstructions = request.instructions;
-    const projectFormat = request.text;
+    const projectResponseFormat = request.text;
     function preparePhase() {
       request.instructions = phase === "workspace" ? WORKSPACE_INSTRUCTIONS
         : phase === "research" ? researchInstructions(knowledge) : fullInstructions;
-      if (phase === "workspace") request.text = { format: { ...projectFormat.format, schema: WORKSPACE_REPLY_SCHEMA } };
+      if (phase === "workspace") request.text = { format: { ...projectResponseFormat.format, schema: WORKSPACE_REPLY_SCHEMA } };
       else if (phase === "research") delete request.text;
-      else request.text = projectFormat;
+      else request.text = projectResponseFormat;
       Object.assign(request, availableTools());
     }
     const safety =
@@ -956,7 +956,17 @@ function createAvrAiService(options = {}) {
           previousErrorCode = results.find(item => !item.ok)?.code || null;
           continue;
         }
-        if (phase === "research") fail(502, "ai_response_failed", "The source review did not hand back to the project.");
+        if (phase === "research") {
+          if (["failed", "incomplete"].includes(response.status) ||
+              response.output?.some(item => item.content?.some?.(part => part.type === "refusal"))) {
+            parseStructuredOutput(response);
+          }
+          // Even if the provider ends the tool-only phase early, gathered
+          // evidence survives and only the authoritative phase may answer.
+          researchFinished = true;
+          phase = "project";
+          continue;
+        }
         let output;
         let outputOperation = input.operation;
         let outputInput = input;
@@ -967,6 +977,7 @@ function createAvrAiService(options = {}) {
           if (phase === "workspace" && parsed?.action !== "reply") {
             // A provider may emit project content despite the reply-only schema.
             // Discard that draft and restore authority before any artifact work.
+            await finishProgressStage(context, validationStage, "completed", { label: "Project rules required" });
             phase = "project";
             continue;
           }
