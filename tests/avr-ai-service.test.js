@@ -1916,3 +1916,33 @@ test("offered chat schema matches actual open question IDs and legal answer choi
   assert.equal(projectDialogueSchema(CHAT_DIALOGUE_OUTPUT_SCHEMA, { message: "Hi", canvas: {} })
     .properties.canvas.anyOf[0].properties.acknowledged.maxItems, 0);
 });
+test("a premature research draft never appears in the chat while restoring full project rules", async () => {
+  const deltas = [], comments = [], bodies = [];
+  const tool = (name, args) => ({ ...envelope(null), output: [{ type: "function_call", name,
+    call_id: "call_" + bodies.length, arguments: JSON.stringify(args) }] });
+  const s = service({ loadKnowledge: knowledgeV3, fetch: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    let result;
+    if (bodies.length === 1) result = tool("read_avr_documentation", {
+      requests: [{ operation: "catalog", documentId: "", sectionId: "", page: 0, url: "", query: "", gap: "" }],
+    });
+    else {
+      const research = bodies.length === 2;
+      result = envelope(chatReply(research ? "Discarded research draft." : "Reviewed result."));
+      result.output[0].phase = "final_answer";
+      if (research) result.output.unshift({ type: "message", role: "assistant", phase: "commentary",
+        content: [{ type: "output_text", text: "Found the source." }] });
+    }
+    return new Response("data: " + JSON.stringify({ type: "response.completed", response: result }) + "\n\n",
+      { headers: { "Content-Type": "text/event-stream" } });
+  } });
+  const result = await s.processChat({ ...input(), history: [], message: "Review the project.", dialogueVersion: 2 },
+    { onMessageDelta: delta => deltas.push(delta), onCommentary: update => comments.push(update.text) });
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[1].tool_choice, "required");
+  assert.equal(bodies[2].instructions, bodies[0].instructions);
+  assert.equal(result.message, "Reviewed result.");
+  assert.deepEqual(deltas, ["Reviewed result."]);
+  assert.ok(comments.includes("Found the source."));
+});

@@ -832,14 +832,15 @@ function createAvrAiService(options = {}) {
           timeoutMs: cfg.timeoutMs,
           requestBody: body,
           ...(conversation && (typeof context.onMessageDelta === "function" || typeof context.onCommentary === "function") ? {
-            onMessageDelta: context.onMessageDelta,
-            onMessageReset: context.onMessageReset,
+            onMessageDelta: phase === "research" ? () => {} : context.onMessageDelta,
+            onMessageReset: phase === "research" ? undefined : context.onMessageReset,
             onCommentary: typeof context.onCommentary === "function" ? update => context.onCommentary({
               id: `model-${calls}:${update.id}`,
               text: update.text,
             }) : undefined,
             resetAtStart: stageId === "repair",
             async onAction(action) {
+              if (phase === "research") return;
               streamedAction = action;
               if (stageId === "repair") return;
               stage.label = { reply: "Writing a response", clarify: "Reviewing the specification",
