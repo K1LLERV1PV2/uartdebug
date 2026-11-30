@@ -182,6 +182,8 @@ either. Accounts that genuinely share one browser profile also share this
 restriction; support needs a manual, auditable adjustment path for false
 positives.
 
+One chat turn can include several provider calls. Simple workspace questions use a short prompt. Project work receives the pinned project rules. A documentation step can request several independent sources at once. While gathering evidence, the service uses a shorter set of instructions and restores the project rules before accepting project changes. A topic from the UartDebug3 index can be read directly by ID, or a caller can request its exact Markdown heading or YAML field.
+
 All grant, reservation, and charge decisions are transactional in SQLite. The
 service obtains the request's input size from OpenAI's input-token endpoint,
 reserves its exact catalogued input cost plus an affordable output allowance,

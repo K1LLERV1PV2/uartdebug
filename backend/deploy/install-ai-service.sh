@@ -33,6 +33,7 @@ required=(
   "${stage}/avr-ai-runtime.js"
   "${stage}/avr-canvas-contract.js"
   "${stage}/avr-compact-model.js"
+  "${stage}/avr-chat-phases.js"
   "${stage}/avr-conversation-contract.js"
   "${stage}/avr-documentation-lookup.js"
   "${stage}/avr-knowledge.js"
@@ -172,6 +173,7 @@ if [ "${stage}" != "${backend_dir}" ]; then
     "${stage}/avr-ai-runtime.js" \
     "${stage}/avr-canvas-contract.js" \
     "${stage}/avr-compact-model.js" \
+    "${stage}/avr-chat-phases.js" \
     "${stage}/avr-conversation-contract.js" \
     "${stage}/avr-documentation-lookup.js" \
     "${stage}/avr-knowledge.js" \
