@@ -107,8 +107,10 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
     startLine: section.startLine, endLine: section.endLine, startByte: section.startByte,
     endByte: section.endByte, text, textComplete: text === section.text, notice: NOTICE,
   });
-  const indexedTopic = (topic) => ({ documentId: topic.id, title: topic.title, kind: topic.kind,
-    reviewStatus: topic.status, locations: topic.locations.slice(0, 8) });
+  const indexedTopic = (topic, offset = 0) => ({ documentId: topic.id, title: topic.title, kind: topic.kind,
+    reviewStatus: topic.status, locations: topic.locations.slice(offset, offset + 8),
+    locationCount: topic.locations.length,
+    nextSectionId: offset + 8 < topic.locations.length ? `catalog:${offset + 8}` : null });
   function indexedSections(document, selector) {
     const kind = document.selectors?.get(selector);
     if (!kind) return [];
@@ -135,10 +137,18 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
     const { operation, documentId = "", sectionId = "" } = args;
     const topic = topicById.get(documentId);
     if (topic && ["read", "catalog"].includes(operation)) {
-      if (args.page || sectionId) return error("local_section_unknown", "Use an indexed file location to read content, with page set to 0.");
+      if (args.page) return error("local_page_invalid", "Repository text uses section IDs and line ranges. Set page to 0.");
+      if (operation === "catalog") {
+        const cursor = sectionId ? /^catalog:(\d+)$/.exec(sectionId) : null;
+        if (sectionId && !cursor) return error("local_section_unknown", "Use the topic catalog continuation returned by the tool.");
+        const offset = cursor ? Number(cursor[1]) : 0;
+        if (!Number.isSafeInteger(offset) || offset > topic.locations.length) return error("local_section_unknown", "Topic catalog continuation is invalid.");
+        const entry = indexedTopic(topic, offset);
+        return { ok: true, origin: "local", operation, coverage: "repository-index-locations",
+          topic: entry, nextSectionId: entry.nextSectionId, results: [], notice: NOTICE };
+      }
+      if (sectionId) return error("local_section_unknown", "Read the returned file documentId and nextSectionId to continue its content.");
       const entry = indexedTopic(topic);
-      if (operation === "catalog") return { ok: true, origin: "local", operation,
-        coverage: "repository-index-locations", topic: entry, results: [], notice: NOTICE };
       // Prefer an authored explanation; exact YAML and file locations remain available.
       for (const kind of ["markdown_heading", "yaml", "file"]) {
         for (const location of topic.locations) {
@@ -174,14 +184,17 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
     }
     let sections = document?.sections;
     let section = sections?.find((item) => item.id === sectionId);
-    if (!section && document && sectionId && operation === "read") {
+    let namedSelection = false;
+    if (!section && document && sectionId) {
       const continuation = /^@(\d+):([\s\S]+)$/.exec(sectionId);
       sections = indexedSections(document, continuation ? continuation[2] : sectionId);
       section = sections.find(item => item.id === sectionId);
+      namedSelection = !continuation;
     }
     if (sectionId && !section) return error("local_section_unknown", "Choose a section ID from this document's catalog.");
+    const selectedSections = section && !namedSelection ? [section] : sections;
     if (operation === "catalog") return { ...base, coverage: "catalog", document: metadata(document),
-      sections: (section ? [section] : document.sections).map(({ text, ...item }) => item) };
+      sections: selectedSections.map(({ text, ...item }) => item) };
     if (operation === "read") {
       if (!document) return error("local_document_required", "Choose a local document to read.");
       const selected = section || document.sections[0];
@@ -193,7 +206,7 @@ function createMaterialIndex({ documents = [], version = "", indexTopics = [] } 
     if (!wanted.length) return error("local_query_required", "Use a specific coding topic, register, function or operating condition.");
     const indexResults = !documentId && !sectionId && indexTopics.length ? searchTopics(args.query, wanted) : [];
     const candidates = document ? [document] : all.filter((item) => !directory || item.id.startsWith(directory));
-    const matches = candidates.flatMap((item) => item.sections.filter((chunk) => !section || chunk === section).map((chunk) => {
+    const matches = candidates.flatMap((item) => (item === document ? selectedSections : item.sections).map((chunk) => {
       const text = `${item.title}\n${chunk.title}\n${chunk.text}`.toLowerCase();
       const matched = wanted.filter((term) => text.includes(term));
       const heading = wanted.filter((term) => item.title.toLowerCase().includes(term) || chunk.title.toLowerCase().includes(term)).length;

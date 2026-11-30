@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { createMaterialsFixture } = require("./helpers/avr-materials-fixture");
 const { createDocumentationLookup } = require("../backend/avr-documentation-lookup");
@@ -28,7 +29,7 @@ function fixture(t) {
         vqfn_24: { device: "ATtiny1627" } },
       pins: { PB1: { package_pins: { tssop_soic_14: 8, ssop_soic_20: 15, vqfn_24: 16 } } },
     }),
-    "Index/Catalog.yaml": "format: AVR.global.index/0.2\n",
+    "Index/Catalog.yaml": "format: AVR.global.index/0.2\ncorrections:\n  port_pullup:\n    text: Check the PORT pullup correction.\n",
     "Index/README.md": "# Index\n",
     [gpio]: "# GPIO\n\nSet the output latch before DIRSET.\n",
     "Common_Solutions/Timing/Timing_Solutions.md": "# Timing\n\nPulse timing guidance.\n",
@@ -55,6 +56,8 @@ function fixture(t) {
     const location = index.prepare("INSERT INTO locations VALUES (?, ?, ?, ?)");
     item.run(topic, "GPIO pin control", "topic", "reviewed_subset");
     location.run(topic, gpio, "markdown_heading", "GPIO");
+    item.run("correction/port_pullup", "PORT pullup correction", "correction", "source-only");
+    location.run("correction/port_pullup", "Index/Catalog.yaml", "yaml", "corrections.port_pullup");
     index.prepare("INSERT INTO item_terms VALUES (?, 'gpio')").run(topic);
     for (const file of [...headers, privateTarget]) {
       const id = `resource/${path.posix.basename(file, path.posix.extname(file))}`;
@@ -92,6 +95,11 @@ test("UartDebug3 uses its pinned index and device headers without disclosing ord
   assert.equal(registers.documentId, "Software_References/Device_Headers/iotn1624.h");
   assert.match(registers.results[0].text, /PORTB_DIRSET/);
   assert.equal((await lookup({ operation: "read", documentId: privateTarget })).ok, false);
+  const correction = await lookup({ operation: "search", query: "correction/port_pullup" });
+  assert.equal(correction.indexResults[0].documentId, "correction/port_pullup");
+  const correctionRead = await lookup({ operation: "read", documentId: correction.indexResults[0].documentId });
+  assert.equal(correctionRead.results[0].documentId, "Index/Catalog.yaml");
+  assert.match(correctionRead.results[0].text, /Check the PORT pullup correction/);
   assert.match((await lookup({ operation: "read", documentId: "Common_Solutions/Timing/Timing_Solutions.md" })).results[0].text, /Pulse timing/);
   assert.equal((await lookup({ operation: "read", documentId: "Common_Solutions/tmp.c" })).ok, false);
   assert.equal((await lookup({ operation: "read", documentId: "resource/Project_One" })).ok, false);
@@ -106,4 +114,33 @@ test("UartDebug3 rejects an index built for a different file revision", t => {
   f.manifest.files[gpio] = { sha256: sha256(updated), bytes: updated.length };
   fs.writeFileSync(f.manifestPath, JSON.stringify(f.manifest));
   assert.throws(() => loadMaterials(f), /knowledge index is stale/);
+});
+
+test("materials activation rejects unresolved selectors before preparing the project catalog", t => {
+  const f = fixture(t);
+  const index = new DatabaseSync(path.join(f.root, INDEX_PATH));
+  index.prepare("UPDATE locations SET selector = 'Missing section' WHERE item_id = ?").run(topic);
+  index.close();
+  const bytes = fs.readFileSync(path.join(f.root, INDEX_PATH));
+  f.manifest.files[INDEX_PATH] = { sha256: sha256(bytes), bytes: bytes.length };
+  fs.writeFileSync(f.manifestPath, JSON.stringify(f.manifest));
+  const result = spawnSync(process.execPath, [path.resolve(__dirname, "../backend/deploy/verify-materials.js"),
+    f.root, "--prepare-catalog"], { encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unreadable indexed topic/);
+  assert.ok(result.stderr.includes(`${gpio}#Missing section`));
+  assert.equal(fs.existsSync(path.join(f.root, "../project-catalog.json")), false);
+});
+
+test("UartDebug3 rejects selectors whose shape would silently substitute the entire file", t => {
+  for (const [kind, selector] of [["yaml", ""], ["markdown_heading", "  "], ["file", "wrong-selector"]]) {
+    const f = fixture(t);
+    const index = new DatabaseSync(path.join(f.root, INDEX_PATH));
+    index.prepare("UPDATE locations SET selector_kind = ?, selector = ? WHERE item_id = ?").run(kind, selector, topic);
+    index.close();
+    const bytes = fs.readFileSync(path.join(f.root, INDEX_PATH));
+    f.manifest.files[INDEX_PATH] = { sha256: sha256(bytes), bytes: bytes.length };
+    fs.writeFileSync(f.manifestPath, JSON.stringify(f.manifest));
+    assert.throws(() => loadMaterials(f), /invalid or unpinned document location/);
+  }
 });

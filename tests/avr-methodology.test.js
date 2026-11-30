@@ -3,7 +3,59 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createMaterialIndex, sectionsOf, CONTENT_LIMIT } = require("../backend/avr-methodology");
 const { createDocumentationLookup, DOCUMENT_ROOTS } = require("../backend/avr-documentation-lookup");
+const { verifyMaterialReferences } = require("../backend/deploy/verify-material-references");
 const doc = (id, text) => ({ id, path: id, title: id, text, kind: "reference", sha256: "a".repeat(64), revision: "pinned-commit" });
+
+test("topic search and reads expose every indexed location through catalog continuations", async () => {
+  const document = doc("Reference.md", Array.from({ length: 20 }, (_, index) => `# Section ${index}\nFact ${index}.\n`).join(""));
+  const locations = Array.from({ length: 20 }, (_, index) => ({ documentId: document.id,
+    kind: "markdown_heading", selector: `Section ${index}` }));
+  const topic = { id: "peripheral/routes", title: "Peripheral routes", kind: "topic", status: "source-only", aliases: [], locations };
+  const { lookup } = createDocumentationLookup({ knowledge: { documents: [document], indexTopics: [topic] }, enabled: false });
+  const search = await lookup({ operation: "search", query: topic.id });
+  const found = search.indexResults[0];
+  assert.equal(found.locationCount, 20);
+  assert.equal(found.nextSectionId, "catalog:8");
+  const seen = [...found.locations];
+  let cursor = found.nextSectionId;
+  while (cursor) {
+    const result = await lookup({ operation: "catalog", documentId: found.documentId, sectionId: cursor });
+    assert.equal(result.ok, true);
+    assert.ok(result.topic.locations.length <= 8);
+    assert.equal(result.nextSectionId, result.topic.nextSectionId);
+    seen.push(...result.topic.locations);
+    cursor = result.topic.nextSectionId;
+  }
+  assert.deepEqual(seen, locations);
+  for (const [index, location] of seen.entries()) {
+    const result = await lookup({ operation: "read", documentId: location.documentId, sectionId: location.selector });
+    assert.equal(result.results[0].text, `# ${location.selector}\nFact ${index}.\n`);
+    const catalog = await lookup({ operation: "catalog", documentId: location.documentId, sectionId: location.selector });
+    assert.equal(catalog.sections[0].id, location.selector);
+    const search = await lookup({ operation: "search", documentId: location.documentId, sectionId: location.selector, query: `Fact ${index}` });
+    assert.equal(search.results.length, 1);
+    assert.equal(search.results[0].sectionIds[0], location.selector);
+    assert.equal(search.results[0].text, result.results[0].text);
+  }
+  const read = await lookup({ operation: "read", documentId: topic.id });
+  assert.equal(read.topic.nextSectionId, "catalog:8");
+  assert.equal(read.nextSectionId, null);
+  for (const sectionId of ["catalog:-8", "catalog:21", "catalog:9007199254740992", "Section 8"]) {
+    assert.equal((await lookup({ operation: "catalog", documentId: topic.id, sectionId })).code, "local_section_unknown");
+  }
+  assert.equal((await lookup({ operation: "read", documentId: topic.id, sectionId: "catalog:8" })).code, "local_section_unknown");
+  assert.equal(verifyMaterialReferences({ documents: [document], indexTopics: [topic] }).catalogPages, 3);
+});
+
+test("materials preflight rejects an unreadable indexed heading even when the file is readable", () => {
+  const document = doc("Peripheral.md", "# Peripheral\nThe source file is valid.\n");
+  const topic = { id: "peripheral/topic", title: "Peripheral", aliases: [], locations: [
+    { documentId: document.id, kind: "markdown_heading", selector: "Missing heading" },
+  ] };
+  assert.equal(createMaterialIndex({ documents: [document] }).lookup({ operation: "read", documentId: document.id }).ok, true);
+  assert.throws(() => verifyMaterialReferences({ documents: [document], indexTopics: [topic] }),
+    /Unreadable indexed topic: peripheral\/topic/);
+});
 
 test("indexed headings and YAML keys read exact source ranges, including continued sections", () => {
   const md = doc("RTC.md", "# Controller\r\n~~~md\r\n## Operation\r\n~~~\r\n\r\n## Operation\r\n" + "Ж😀 Timing\n".repeat(1300) + "### Mode\nUse RTC.\n## Next\nOther facts.\n");
@@ -30,6 +82,18 @@ test("indexed headings and YAML keys read exact source ranges, including continu
   assert.equal(field.startLine, 4);
   assert.match(field.text, /^period:\n    overflow: 16383\s*$/);
   assert.equal(Buffer.from(yaml.text).subarray(field.startByte, field.endByte).toString(), field.text);
+
+  const catalog = index.lookup({ operation: "catalog", documentId: md.id, sectionId: "Operation" });
+  assert.ok(catalog.sections.length > 1);
+  const found = index.lookup({ operation: "search", documentId: md.id, sectionId: "Operation", query: "Use" });
+  assert.equal(found.ok, true);
+  assert.equal(found.results.length, 1);
+  assert.match(found.results[0].text, /Use RTC/);
+  const pageSearch = index.lookup({ operation: "search", documentId: md.id,
+    sectionId: catalog.sections[1].id, query: "Use" });
+  assert.equal(pageSearch.results.length, 1);
+  assert.equal(index.lookup({ operation: "search", documentId: md.id,
+    sectionId: "Operation", query: "Other" }).code, "local_documentation_not_found");
 
   const repeated = createMaterialIndex({ documents: [doc(md.id, "# Operation\nFirst.\n# Operation\nSecond.")],
     indexTopics: [{ id: "timer", title: "Timer", locations: [locations[1]], aliases: [] }] });
