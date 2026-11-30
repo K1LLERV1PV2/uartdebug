@@ -412,6 +412,16 @@ test("supports stored entries as well as deflate", async () => {
   assert.equal(parsed.assets[0].byteLength, PNG_1X1.length);
 });
 
+test("embedded project SVG assets keep their original bytes in a ZIP round trip", async () => {
+  const content = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 30"><text>Чип</text></svg>';
+  const entries = [{ name: "Blink/Blink.md", content: "# Project Blink\n\nProject version - Ver.1.0\n\n![Chip](Images/chip.svg)" },
+    { name: "Blink/Images/chip.svg", content }];
+  const parsed = await archive.parseMiniProjectArchive(makeZip(entries));
+  const saved = await archive.parseMiniProjectArchive(archive.createProjectArchive(parsed));
+  assert.equal(saved.assets[0].path, "Images/chip.svg");
+  assert.equal(saved.assets[0].dataUrl, "data:image/svg+xml;base64," + Buffer.from(content).toString("base64"));
+});
+
 test("parses localized help files and chooses English card copy by default", async () => {
   const localized = validEntries();
   localized[2] = {

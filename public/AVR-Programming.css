@@ -118,11 +118,10 @@ main,
   --avr-card-detail-height: 28px;
   --avr-card-row-gap: 8px;
   display: grid;
-  grid-template-columns: minmax(calc(4 * var(--hardware-control-width) + 36px + 2 * var(--hardware-panel-padding) + 2px), 4fr) repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(calc(4 * var(--hardware-control-width) + 36px + 2 * var(--hardware-panel-padding) + 2px), 4fr) repeat(2, minmax(0, 1fr));
   gap: var(--avr-control-gap);
   min-width: 0;
 }
-#avrActionsPanelViewport { grid-column: span 2; }
 .avr-account-panel-viewport { container: avr-account / inline-size; }
 .avr-overview-viewport {
   min-width: 0;
@@ -248,12 +247,7 @@ main,
   translate: 0 var(--hardware-value-offset);
 }
 
-.avr-action-panel {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--avr-control-gap);
-  height: 100%;
-}
+.avr-action-card { height: 100%; }
 
 :is(.avr-action-card, .avr-account-panel) {
   display: flex;
@@ -523,11 +517,15 @@ main,
   :is(.avr-action-card, .avr-account-panel) { font-size: 12px; }
   .avr-card-detail { font-size: 12px; }
 }
-@media (max-width: 890px) {
-  .avr-overview-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .avr-device-panel-viewport { grid-column: 1 / -1; }
+@media (max-width: 1000px) {
+  .hardware-step .custom-select-trigger { --custom-select-trigger-padding: 4px 13px; --custom-select-arrow-inset: 5px; }
+  .detect-chip-label { padding-inline: 4px; font-size: 12px; }
+}
+@media (max-width: 800px) {
+  .avr-overview-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .avr-device-section { --hardware-panel-padding: 6px; }
+  .hardware-flow { gap: 4px; }
   .avr-device-panel.avr-target-controls { justify-content: center; }
-  .hardware-flow { width: min(100%, calc(4 * var(--hardware-control-width) + 36px)); }
   .avr-device-section[data-state="collapsed"] .avr-overview-row { row-gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2386,12 +2384,6 @@ main,
 }
 
 /* Unified CommonMark/GFM live editing surfaces. */
-.project-canvas-controls {
-  gap: var(--avr-control-gap);
-  margin: 0 0 var(--avr-control-gap);
-  flex: 0 0 auto;
-}
-
 .markdown-live-editor > textarea {
   display: block;
   width: 100%;
@@ -2651,6 +2643,9 @@ main,
   font: 600 12px/1.45 var(--ui-font);
 }
 .project-task-dialogue-custom textarea { --ui-input-height: auto; --ui-input-padding: 6px 8px; resize: vertical; }
+.project-chat-questions:empty { display: none; }
+.project-chat-questions .project-task-dialogue { margin: 10px 0; }
+.project-task-dialogue-custom .ui-action { justify-self: end; }
 .project-task-dialogue-answer { color: var(--ui-text); }
 
 .markdown-live-editor .markdown-live-footnotes-widget {
@@ -2676,7 +2671,10 @@ main,
   vertical-align: middle;
 }
 
-.markdown-live-image img {
+.markdown-live-image:has(img[data-svg-diagram]) { width: min(100%, 560px); }
+.markdown-live-image img[data-svg-diagram] { width: 100%; }
+.markdown-live-image img,
+.ud-markdown-diagram {
   display: block;
   max-width: 100%;
   max-height: 320px;
@@ -2887,7 +2885,7 @@ main,
   pointer-events: none;
 }
 
-.documentation-workspace > .panel-action-contour {
+.panel-action-notched:not(:has(> .panel-action-lobe)) > .panel-action-contour {
   width: calc(100% + 2px);
 }
 
@@ -3089,6 +3087,45 @@ main,
 .project-chat-rename-actions { display: flex; justify-content: flex-end; gap: var(--ui-control-gap); }
 .project-chat-surface svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .project-chat-thread { grid-area: 2 / 1; padding-block: 4px 16px; overflow-anchor: none; }
+.project-chat-welcome,
+.project-description-placeholder {
+  color: var(--ui-text-muted);
+  font: 400 14px/1.55 var(--ui-font);
+  overflow-wrap: anywhere;
+}
+.project-chat-welcome { margin: 4px 0; white-space: pre-line; }
+.project-documentation-live-editor { position: relative; }
+.project-description-placeholder {
+  position: absolute;
+  inset: 1px;
+  z-index: 1;
+  padding: 14px;
+  overflow: auto;
+}
+.project-description-placeholder[hidden],
+.project-documentation-live-editor:has(.CodeMirror-focused, textarea:focus) .project-description-placeholder { display: none; }
+.project-description-placeholder p { margin: 0 0 12px; }
+.project-description-placeholder p:last-child { margin: 0; }
+.project-description-placeholder pre {
+  margin: 0 0 14px;
+  padding-block: 6px;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--ui-text-soft);
+  font: 12px/1.55 var(--ui-font-mono);
+}
+.project-description-placeholder .wiring-host {
+  display: inline-block;
+  max-width: 100%;
+  white-space: normal;
+}
+.project-description-placeholder :is(.wiring-indent, .wiring-supply) {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+.project-description-placeholder .wiring-indent { width: clamp(0ch, 100% - 26ch, 27ch); }
+.project-description-placeholder .wiring-supply { width: clamp(2ch, 100% - 20ch, 26ch); }
 /* The 10px track uses 2px of the former trailing inset, preserving text width. */
 .project-chat-thread,
 .project-chat-history-list { padding-inline: calc(var(--panel-content-inset) + 2px) var(--panel-content-inset); }

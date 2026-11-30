@@ -324,6 +324,118 @@ test("UartDebug3 normal chat handoff generates after the user selects Generate c
   assert.equal(compilations, 1);
 });
 
+test("chat questions maintain a compact proposal and generate one agreed fragment with another still open", async () => {
+  const markdown = numberedV3Task + "\n### 1.2 Switch\nSelect the input.\n";
+  const status = { status: "not_checked", sha256: null, scope: null };
+  const model = {
+    consistency_checks: { task_matches_model: status, code_matches_model: status }, format: 2,
+    project: { name: "led", microcontroller: "ATtiny1624", package: "SOIC-14" },
+    blocks: [{ id: "block_led", title: "Indication", fragments: [
+      { id: "frag_led", title: "LED", solution: { status: "proposed", elements: [
+        { id: "pin_a3", kind: "resource", peripheral: "PORT", instance: "PORTA", port_pin: "PA3", package_pin: 13 },
+      ] } },
+      { id: "frag_switch", title: "Switch" },
+    ] }], shared: [], code: { observed_sha256: null, objects: [] },
+  };
+  const proposed = JSON.stringify(model);
+  model.blocks[0].fragments[0].solution.status = "approved";
+  const approved = JSON.stringify(model);
+  const question = { kind: "question", block: "1.1", replaces: "", message: "Use PA3 for the LED?", options: ["Use PA3", "Choose a different pin"] };
+  const canvasResponse = (modelYaml, dialogue, acknowledged) => ({ ...clarify(), canvas: {
+    markdown, locale: "en", annotations: [], modelYaml, dialogue, acknowledged, generationScope: [],
+  } });
+  const generated = generatedV3(markdown);
+  generated.project.resources.content = approved;
+  Object.assign(generated.canvas, { generationScope: ["frag_led"], modelYaml: null, acknowledged: [], dialogue: [] });
+  const replies = [
+    canvasResponse(proposed, [question], []),
+    canvasResponse(approved, [
+      { kind: "decision", block: "1.1", replaces: "", message: "Use PA3 for the LED.", options: [] },
+      { ...question, block: "1.2", message: "Which switch?", options: ["External switch", "Board switch"] },
+    ], ["AI-1"]),
+    generated,
+  ];
+  const sent = [];
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }),
+    fetch: async (_url, init) => { sent.push(JSON.parse(init.body)); return response(envelope(replies.shift())); } });
+  const request = { ...input(), history: [], dialogueVersion: 2 };
+  const first = await s.processChat({ ...request, message: "Plan an LED and switch", canvas: { ...canvas(), markdown: "" } });
+  assert.equal(first.canvas.modelYaml, proposed);
+  assert.match(sent[0].instructions, /user reads the specification and directs edits through chat/);
+  const second = await s.processChat({ ...request, message: "AI-1: Use PA3", canvas: { ...first.canvas,
+    dialogue: [{ ...first.canvas.dialogue[0], choice: 0 }] } });
+  assert.equal(second.canvas.modelYaml, approved);
+  assert.equal(second.canvas.dialogue.at(-1).submitted, false);
+  const result = await s.processChat({ ...request, message: "Generate only the agreed LED part.", canvas: second.canvas });
+  assert.equal(result.stage, "generate");
+  assert.equal(result.canvas.dialogue.at(-1).submitted, false);
+  assert.equal(result.canvas.modelYaml, undefined);
+  assert.equal(result.project.files.find(file => file.role === "specification").content, approved);
+  const renamed = structuredClone(generated);
+  renamed.project.resources.content = approved.replace("frag_switch", "other_switch");
+  replies.push(renamed);
+  await assert.rejects(s.processChat({ ...request, message: "Generate only the LED part.", canvas: second.canvas }),
+    /preserve existing fragment identifiers/);
+});
+
+test("compact source checksums use actual UTF-8 bytes, bounded batches and no documentation references", async () => {
+  const sent = [];
+  const fixture = "// Линия\r\nreturn 0;\r\n";
+  const batches = [[fixture, ""], Array(33).fill("x"), ["é".repeat(65537)], ["a"]];
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }),
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      const texts = batches[sent.length - 1];
+      if (!texts) return response(envelope(chatReply()));
+      assert.ok(body.tools.some(tool => tool.name === "hash_avr_snapshots"));
+      return response({ ...envelope(null), output: [{ type: "function_call", name: "hash_avr_snapshots",
+        call_id: "snap-" + sent.length, arguments: JSON.stringify({ texts }) }] });
+    } });
+  const result = await s.processChat({ ...input(), message: "Review the current program.", history: [], dialogueVersion: 2 });
+  const outputs = sent.at(-1).input.filter(item => item.type === "function_call_output").map(item => JSON.parse(item.output));
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  assert.deepEqual(outputs[0].hashes, [
+    { sha256: digest(fixture), text_ref: digest(fixture.replaceAll("\r\n", "\n")) },
+    { sha256: digest(""), text_ref: digest("") },
+  ]);
+  assert.deepEqual(outputs.slice(1, 3).map(output => output.code), ["invalid_snapshot_batch", "invalid_snapshot_batch"]);
+  assert.equal(outputs[3].ok, true);
+  assert.ok(!sent.at(-1).tools.some(tool => tool.name === "hash_avr_snapshots"));
+  assert.deepEqual(result.references, []);
+});
+
+test("imported C observations match original bytes across repeated excerpts with mixed line endings", async () => {
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  const first = "// свет\rapply();\n";
+  const second = "// свет\napply();\r\n";
+  const source = first + "\r\n" + second;
+  const normalized = "// свет\napply();\n";
+  const record = { selector: { match: "apply" }, text_ref: digest(normalized), sha256: digest(second) };
+  const check = { status: "not_checked", scope: null, sha256: null };
+  const model = {
+    consistency_checks: { task_matches_model: check, code_matches_model: check }, format: 2,
+    project: { name: "led", microcontroller: "ATtiny1624", package: "SOIC-14" },
+    blocks: [{ id: "indicator", title: "Indication", fragments: [{ id: "led", title: "LED" }] }], shared: [],
+    code: { observed_sha256: digest(source), texts: { [record.text_ref]: normalized }, objects: [
+      { id: "apply", kind: "region", observed: { state: "added", candidates: [record] } },
+    ] },
+  };
+  const request = { ...input(), history: [], message: "Record the current source.", dialogueVersion: 2,
+    canvas: { ...canvas(), markdown: numberedV3Task },
+    currentProject: { contract: "uartdebug-project/v3", instanceId: "led", id: "led", title: "led", sourceName: "led.c", source } };
+  const s = service({ loadKnowledge: () => ({ ...knowledgeV3(), modelFormat: 2 }), fetch: async (_url, init) => {
+    assert.equal(JSON.parse(JSON.parse(init.body).input.at(-1).content).currentProject.source, source);
+    return response(envelope({ ...clarify(), canvas: { markdown: numberedV3Task, locale: "en", annotations: [],
+      modelYaml: JSON.stringify(model), dialogue: [], acknowledged: [], generationScope: [] } }));
+  } });
+  assert.equal((await s.processChat(request)).canvas.modelYaml, JSON.stringify(model));
+  record.sha256 = digest(first);
+  assert.equal((await s.processChat(request)).canvas.modelYaml, JSON.stringify(model));
+  record.sha256 = record.text_ref;
+  await assert.rejects(s.processChat(request), /match the observed bytes/);
+});
+
 test("UartDebug3 validation gives bounded model paths to automatic repair and terminal service errors", async () => {
   const markdown = [
     numberedV3Task, "```text", "AI-1 : Technical decision.", "Set PA3 high as a GPIO output.", "```", "+: ", "",
@@ -1718,4 +1830,23 @@ test("English analysis repairs Russian headings with localized policy after all 
     result._metering.responses.map((item) => item.responseId),
     ["resp_mixed_heading", "resp_localized_heading"],
   );
+});
+
+test("workspace controls use the active Description and return an action for the originating browser", async () => {
+  const raw = { ...input(), requestSource: "message", message: "Open Description at Wiring", history: [],
+    currentProject: { instanceId: "blink", title: "Blink", source: "", guide: "# Wiring", guideName: "Blink.Description.md" },
+    workspace: { controls: ["open_projects", "open_description"], projects: [{ id: "blink", title: "Blink" }] } };
+  const action = { name: "open_description", projectId: "blink", value: "Wiring", message: "Opening the wiring section." };
+  const ai = service({ fetch: async (_url, request) => {
+    const body = JSON.parse(request.body);
+    assert.equal(JSON.parse(body.input.at(-1).content).currentProject.guide, "# Wiring");
+    const tool = body.tools.find(item => item.name === "operate_workspace");
+    assert.deepEqual(tool.parameters.properties.name.enum, raw.workspace.controls);
+    return response({ ...envelope(null), output: [{ type: "function_call", name: tool.name, arguments: JSON.stringify(action) }] });
+  } });
+  const result = await ai.processChat(raw);
+  assert.deepEqual(result.siteAction, { name: "open_description", projectId: "blink", value: "Wiring" });
+  assert.equal(result.message, action.message);
+  action.name = "unavailable";
+  await assert.rejects(ai.processChat(raw), error => error.code === "invalid_workspace_action");
 });

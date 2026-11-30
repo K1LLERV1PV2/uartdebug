@@ -13,6 +13,7 @@ const BLOCK_TYPES = new Set([
   "list",
   "listItem",
   "paragraph",
+  "svgDiagram",
   "table",
   "tableCell",
   "tableRow",
@@ -34,10 +35,57 @@ const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
 const IMAGE_PROTOCOLS = new Set(["http:", "https:", "blob:"]);
 
 export function parse(markdown) {
-  return fromMarkdown(String(markdown ?? ""), {
+  const source = String(markdown ?? "");
+  const tree = fromMarkdown(source, {
     extensions: [gfm()],
     mdastExtensions: [gfmFromMarkdown()],
   });
+  if (source.includes("<svg")) groupSvgDiagrams(tree, source);
+  return tree;
+}
+
+// CommonMark splits drawings at blank lines. Keep the source offsets so that
+// previews can reveal exactly the original drawing, including nested viewports.
+function groupSvgDiagrams(tree, source) {
+  const ends = new Map();
+  const starts = [];
+  const tags = /<(\/?)svg(?=[\s/>])[^<>]*>/g;
+  for (const tag of source.matchAll(tags)) {
+    if (tag[1]) {
+      if (starts.length) ends.set(starts.pop(), tag.index + tag[0].length);
+    } else if (tag[0].endsWith("/>")) {
+      ends.set(tag.index, tag.index + tag[0].length);
+    } else {
+      starts.push(tag.index);
+    }
+  }
+  const blocks = [];
+  const nodes = tree.children;
+  const blockEnds = new Map(nodes.map((node, index) => [node.position.end.offset, index]));
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const start = node.position.start.offset;
+    let root = start;
+    if (node.type === "html" && source.startsWith("<?xml ", start)) {
+      const declaration = /^<\?xml\s[^?]*\?>\s*/.exec(node.value);
+      if (declaration) {
+        root += declaration[0].length;
+        while (/\s/.test(source.charAt(root)) && root < source.length) root++;
+      }
+    }
+    const end = ends.get(root);
+    if (end && (node.type === "html" || node.type === "paragraph")) {
+      const last = blockEnds.get(end);
+      if (last !== undefined) {
+        blocks.push({ type: "svgDiagram", value: source.slice(start, end),
+          position: { start: node.position.start, end: nodes[last].position.end } });
+        i = last;
+        continue;
+      }
+    }
+    blocks.push(node);
+  }
+  tree.children = blocks;
 }
 
 export function analyze(markdown) {
@@ -171,7 +219,21 @@ function renderNode(node, context, renderState) {
       return renderContainer("blockquote", node, context, renderState);
     case "thematicBreak":
       return annotate(document.createElement("hr"), node, context.sourceId);
+    case "svgDiagram":
     case "code": {
+      if (context.allowImages && (node.type === "svgDiagram" || node.lang?.toLowerCase() === "svg")) {
+        const source = String(node.value || "").trim();
+        const svg = source.replace(/^<\?xml\s[^?]*\?>\s*/, "");
+        if (/^<svg[\s/>]/.test(svg) && !/<!DOCTYPE/i.test(svg)) {
+          const image = annotate(document.createElement("img"), node, context.sourceId);
+          const xml = /^<svg\b[^>]*\sxmlns\s*=/.test(svg) ? svg : svg.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
+          // The browser's SVG image mode disables scripts, navigation and external resources.
+          image.setAttribute("src", "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml));
+          image.setAttribute("alt", /<title>([^<]+)<\/title>/i.exec(svg)?.[1] || "SVG diagram");
+          image.className = "ud-markdown-diagram";
+          return image;
+        }
+      }
       const pre = annotate(document.createElement("pre"), node, context.sourceId);
       const code = document.createElement("code");
       const language = String(node.lang || "").trim().split(/\s+/)[0];
@@ -413,6 +475,7 @@ function renderImage(node, rawUrl, context, fallbackTitle) {
     context.sourceId
   );
   image.setAttribute("src", url);
+  if (/^data:image\/svg\+xml[;,]|\.svg(?:$|[?#])/i.test(url)) image.setAttribute("data-svg-diagram", "");
   image.setAttribute("alt", String(node.alt || ""));
   image.setAttribute("loading", "lazy");
   image.setAttribute("decoding", "async");
@@ -535,7 +598,7 @@ function resolveUrl(kind, rawUrl, node, context) {
 function sanitizeUrl(rawUrl, kind) {
   const url = rawUrl.trim();
   if (!url) return null;
-  if (kind === "image" && isSafeRasterDataUrl(url)) return url;
+  if (kind === "image" && (isSafeRasterDataUrl(url) || isSvgImageDataUrl(url))) return url;
   const probe = url
     .replace(/[\u0000-\u0020\u007f-\u009f]/g, "")
     .toLowerCase();
@@ -604,6 +667,14 @@ function isSafeRasterDataUrl(value) {
   return /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z\d+/=\s]+$/i.test(
     String(value || "")
   );
+}
+
+function isSvgImageDataUrl(value) {
+  if (!/^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+=*$/i.test(value)) return false;
+  try {
+    const xml = atob(value.slice(value.indexOf(",") + 1)).replace(/^\xEF\xBB\xBF/, "").trim();
+    return /^(?:<\?xml\s[^?]*\?>\s*)?<svg[\s/>]/.test(xml) && /(?:<\/svg>|\/>)[\s]*$/.test(xml);
+  } catch { return false; }
 }
 
 function markExternalLink(link, url, document) {

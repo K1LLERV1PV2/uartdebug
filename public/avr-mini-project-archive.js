@@ -56,6 +56,7 @@
     ".jpeg": "image/jpeg",
     ".jpg": "image/jpeg",
     ".png": "image/png",
+    ".svg": "image/svg+xml",
     ".webp": "image/webp",
   });
 
@@ -75,7 +76,7 @@
    * Parse a UartDebug mini-project ZIP without trusting paths or metadata in it.
    *
    * The returned object is directly compatible with normalizeDefinition() from
-   * avr-mini-projects.js. The optional `assets` array contains verified raster
+   * avr-mini-projects.js. The optional `assets` array contains verified project
    * images represented by data URLs for a Markdown renderer.
    */
   async function parseMiniProjectArchive(input, options) {
@@ -880,7 +881,13 @@
       ...normalized.guides.flatMap(guide => Array.isArray(guide.assets) ? guide.assets : Object.values(guide.assets || {}))];
     for (const asset of assets) {
       if (!asset?.path || seen.has(canonicalPathKey(folder + "/" + asset.path))) continue;
-      const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(asset.dataUrl || "");
+      const match = /^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,([A-Za-z0-9+/=]+)$/.exec(asset.dataUrl || "");
+      if (!match && asset.mediaType === "image/svg+xml" && typeof asset.content === "string") {
+        const bytes = encoder.encode(asset.content);
+        if (detectImageMediaType(bytes) !== asset.mediaType) fail("INVALID_IMAGE", "Invalid SVG project image: " + asset.path);
+        add(asset.path, bytes);
+        continue;
+      }
       if (!match) fail("INVALID_IMAGE", "Project image is unavailable for export: " + asset.path);
       const bytes = Uint8Array.from(atob(match[2]), value => value.charCodeAt(0));
       if (detectImageMediaType(bytes) !== match[1]) fail("INVALID_IMAGE", "Project image contents are invalid: " + asset.path);
@@ -962,6 +969,8 @@
   }
 
   function detectImageMediaType(bytes) {
+    const prefix = new TextDecoder().decode(bytes.subarray(0, 1024)).trimStart();
+    if (/^(?:<\?xml\s[^?]*\?>\s*)?<svg[\s/>]/.test(prefix)) return "image/svg+xml";
     if (
       bytes.byteLength >= 24 &&
       equalAt(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0) &&

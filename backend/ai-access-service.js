@@ -447,7 +447,16 @@ class AiAccessService {
           throw new AiAccessError(409, "account_workspace_migration_required",
             "Projects now use an updated chat format. Refresh the application before saving again.");
         }
-        const dropsDialogue = (before, after) => before?.dialogue?.length > 0 && !Array.isArray(after?.dialogue);
+        if (previous.draftCanvas?.modelYaml && input.data.draftCanvas?.markdown && !input.data.draftCanvas.modelYaml) {
+          throw new AiAccessError(409, "account_workspace_migration_required",
+            "The saved draft includes a project model. Refresh the application before saving again.");
+        }
+        const dropsDialogue = (before, after) => {
+          if (!before?.dialogue?.length) return false;
+          if (!Array.isArray(after?.dialogue)) return true;
+          const saved = new Map(before.dialogue.map(record => [record.id, record]));
+          return after.dialogue.some(record => saved.get(record.id)?.chatOrigin && !record.chatOrigin);
+        };
         if (dropsDialogue(previous.draftCanvas, input.data.draftCanvas) ||
             Object.entries(previous.miniProjects || {}).some(([id, project]) =>
               Object.hasOwn(input.data.miniProjects, id) && dropsDialogue(project.canvas, input.data.miniProjects[id].canvas))) {
@@ -2872,7 +2881,7 @@ function validateAccountConversation(value) {
 function validateAccountInstruction(data) {
   if (data.schemaVersion === 2) {
     const allowedKeys = new Set([
-      "schemaVersion", "revision", "markdown", "locale", "annotations", "target", "authorship", "dialogue",
+      "schemaVersion", "revision", "markdown", "locale", "annotations", "target", "authorship", "dialogue", "modelYaml",
     ]);
     if (Object.keys(data).some((key) => !allowedKeys.has(key))) {
       throwInvalidAccountData("The canvas structure contains unsupported fields.");

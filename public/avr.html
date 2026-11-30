@@ -39,6 +39,18 @@
             data-state="expanded"
           >
             <div class="avr-overview-row" data-tooltip-disabled>
+              <div class="avr-overview-viewport" id="avrProjectsViewport">
+                <section class="avr-action-card ui-panel">
+                  <button class="avr-panel-trigger" id="filesOpenBtn" type="button" aria-label="Open projects" aria-describedby="currentProjectCardDetail" aria-haspopup="dialog" aria-controls="filesModal" aria-expanded="false"></button>
+                  <span class="avr-action-title">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM3 8h18" /></svg>
+                    <span>Projects</span>
+                    <svg class="avr-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                  </span>
+                  <span class="avr-card-detail" id="currentProjectCardDetail" data-current-project></span>
+                </section>
+              </div>
+
               <div class="avr-overview-viewport avr-device-panel-viewport" id="avrDevicePanelViewport">
                 <section class="avr-device-panel avr-target-controls ui-panel" id="avrTargetPanelViewport" aria-label="UPDI connection and project target">
                   <div class="hardware-flow" role="group" aria-label="Connection and device">
@@ -86,26 +98,15 @@
                 </section>
               </div>
 
-              <div class="avr-overview-viewport" id="avrActionsPanelViewport">
-                <section class="avr-action-panel" aria-label="Projects and notifications">
-                  <div class="avr-action-card ui-panel">
-                    <button class="avr-panel-trigger" id="filesOpenBtn" type="button" aria-label="Open projects" aria-describedby="currentProjectCardDetail" aria-haspopup="dialog" aria-controls="filesModal" aria-expanded="false"></button>
-                    <span class="avr-action-title">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM3 8h18" /></svg>
-                      <span>Projects</span>
-                      <svg class="avr-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-                    </span>
-                    <span class="avr-card-detail" id="currentProjectCardDetail" data-current-project></span>
-                  </div>
-                  <div class="avr-action-card ui-panel">
-                    <button class="avr-panel-trigger" id="notificationsBtn" type="button" data-notifications-open aria-label="Notifications" aria-describedby="latestNotificationCardDetail" aria-haspopup="dialog" aria-controls="notificationModal"></button>
-                    <span class="avr-action-title">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
-                      <span>Notifications</span>
-                      <svg class="avr-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-                    </span>
-                    <span class="avr-card-detail" id="latestNotificationCardDetail" data-notifications-latest></span>
-                  </div>
+              <div class="avr-overview-viewport" id="avrNotificationsViewport">
+                <section class="avr-action-card ui-panel">
+                  <button class="avr-panel-trigger" id="notificationsBtn" type="button" data-notifications-open aria-label="Notifications" aria-describedby="latestNotificationCardDetail" aria-haspopup="dialog" aria-controls="notificationModal"></button>
+                  <span class="avr-action-title">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+                    <span>Notifications</span>
+                    <svg class="avr-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                  </span>
+                  <span class="avr-card-detail" id="latestNotificationCardDetail" data-notifications-latest></span>
                 </section>
               </div>
 
@@ -180,7 +181,7 @@
               role="separator"
               tabindex="0"
               aria-label="Resize device panel"
-              aria-controls="avrDevicePanelViewport avrActionsPanelViewport avrAccountPanelViewport"
+              aria-controls="avrProjectsViewport avrDevicePanelViewport avrNotificationsViewport avrAccountPanelViewport"
               aria-orientation="horizontal"
               aria-valuemin="0"
               aria-valuemax="112"
@@ -256,13 +257,10 @@
                   <div class="project-ai-layout" aria-label="Project specification">
                     <section class="project-instruction-panel avr-session-panel panel-action-host panel-action-notched ui-panel" aria-labelledby="projectInstructionTitle">
                       <h2 class="sr-only" id="projectInstructionTitle">Project specification</h2>
-                      <form class="project-canvas-controls ui-panel-header panel-action-lobe" data-toolbar-layout="vertical" id="projectCanvasForm" novalidate>
-                        <button class="connect-btn ui-action" id="projectCanvasRunBtn" type="submit">Your turn</button>
-                      </form>
                       <div class="project-instruction-workspace">
                         <div class="project-instruction-live-editor markdown-live-editor scroll-frame" id="projectInstructionDropZone">
                           <label class="sr-only" for="projectInstructionEditor">Project specification Markdown</label>
-                          <textarea class="ui-scroll-region" id="projectInstructionEditor" spellcheck="true"></textarea>
+                          <textarea class="ui-scroll-region" id="projectInstructionEditor" readonly></textarea>
                         </div>
                       </div>
                     </section>
@@ -360,6 +358,20 @@
                           aria-label="Project guide Markdown"
                           spellcheck="true"
                         ></textarea>
+                        <div class="project-description-placeholder ui-scroll-region" id="projectDescriptionPlaceholder" hidden>
+                          <p>The site currently works best with ATtiny1624, ATtiny1626, and ATtiny1627 microcontrollers.</p>
+                          <p>You can create a project, generate code with AI, compile it, and flash it to your microcontroller. To flash it, open the site in Google Chrome on a Windows computer and connect a TTL USB–UART adapter as shown below.</p>
+                          <pre class="ui-scroll-region" tabindex="0" aria-label="UPDI wiring diagram"><span class="wiring-host">Windows computer ── USB ── TTL USB–UART adapter</span>
+
+<span class="wiring-indent">                           </span>TX ──[1 kΩ]──┬── PA0/UPDI
+<span class="wiring-indent">                           </span>RX ──────────┘
+<span class="wiring-indent">                           </span>GND ──────────── GND
+
+Power supply + <span class="wiring-supply">──────────────────────────</span> VDD
+Power supply – <span class="wiring-supply">──────────────────────────</span> GND</pre>
+                          <p>AI features with higher usage limits are available with a subscription on our site. You can also use the site without AI: paste your code into the code editor, compile it, and flash the microcontroller.</p>
+                          <p>Ask the AI assistant in the chat on this site (the panel on the left) for more details.</p>
+                        </div>
                       </div>
                     </div>
                   </aside>
@@ -623,6 +635,7 @@
     </template>
     <script defer src="ui-tooltips.js?v=20261107-chat-sync-v1"></script>
     <script defer src="ui-controls.js?v=20261107-chat-sync-v1"></script>
+    <script defer src="uart-navigation.js?v=20261107-chat-sync-v1"></script>
     <script defer src="ui-notifications.js?v=20261107-chat-sync-v1"></script>
     <script defer src="avr-project-format.js?v=20261107-chat-sync-v1"></script>
     <script defer src="avr-mini-projects.js?v=20261107-chat-sync-v1"></script>

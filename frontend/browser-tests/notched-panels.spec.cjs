@@ -97,7 +97,8 @@ for (const width of [1543, 1024]) {
       const joints = panes.slice(1).map((pane, index) => {
         const previous = panes[index];
         const previousRect = rect(previous), bounds = rect(pane);
-        const actionsBottom = rect(previous.querySelector(":scope > .panel-action-lobe")).bottom - previousRect.top;
+        const lobe = previous.querySelector(":scope > .panel-action-lobe");
+        const actionsBottom = lobe ? rect(lobe).bottom - previousRect.top : 30;
         const leftEdge = edge(previous, "right", actionsBottom - 10, actionsBottom + 100);
         const rightEdge = edge(pane, "left", actionsBottom - 10, actionsBottom + 100);
         let clearance = Infinity;
@@ -106,7 +107,7 @@ for (const width of [1543, 1024]) {
         }
         const notchBottom = parseFloat(getComputedStyle(pane).getPropertyValue("--panel-left-notch-bottom"));
         return { clearance, boxGap: bounds.left - previousRect.right,
-          topNotchEmpty: !fill(pane).isPointInFill(new DOMPoint(5, actionsBottom - 15)),
+          hasPrecedingCapsule: !!lobe, topNotchEmpty: !fill(pane).isPointInFill(new DOMPoint(5, actionsBottom - 15)),
           lowerRailFilled: fill(pane).isPointInFill(new DOMPoint(5, notchBottom + 15)),
           caption: getComputedStyle(pane, "::after").content,
           writingMode: getComputedStyle(pane, "::after").writingMode };
@@ -180,7 +181,7 @@ for (const width of [1543, 1024]) {
       }
       for (const [index, joint] of geometry.joints.entries()) {
         expect(joint.boxGap).toBeCloseTo(14, 1);
-        expect(joint.topNotchEmpty, "the next page must leave space around the preceding capsule").toBe(true);
+        expect(joint.topNotchEmpty, "the next page leaves space only for an actual preceding capsule").toBe(joint.hasPrecedingCapsule);
         expect(joint.lowerRailFilled, "the left rail is part of the following page below its notch").toBe(true);
         expect(joint.caption).toBe(['"Specification"', '"Code"', '"Description"'][index]);
         expect(joint.writingMode).toBe("vertical-rl");
@@ -231,8 +232,8 @@ for (const width of [1543, 1024]) {
     const [canvas, documentation] = compactEnds.bodyBands;
     expect(canvas.lower, "closed specification and description bodies must have equal painted widths")
       .toBeCloseTo(documentation.lower, 1);
-    expect(canvas.upper, "the specification's incoming and outgoing rails must balance")
-      .toBeCloseTo(canvas.lower, 1);
+    expect(canvas.upper, "the compact specification and description reserve the same space for their preceding capsule")
+      .toBeCloseTo(documentation.upper, 1);
     await page.screenshot({ path: testInfo.outputPath("equal-compact-rails.png") });
     expect(errors).toEqual([]);
   });

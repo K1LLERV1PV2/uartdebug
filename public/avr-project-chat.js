@@ -265,9 +265,9 @@
     threadId: context?.threadId || normalize(context?.conversation).activeThreadId,
   });
 
-  function requestHistory(messages) {
+  function requestHistory(messages, contentFor) {
     const history = messages.filter(item => item.status === "complete" && item.content.trim())
-      .map(({ role, content }) => ({ role, content })).slice(-LIMITS.historyMessages);
+      .map(message => ({ role: message.role, content: bounded(contentFor(message), LIMITS.messageBytes) })).slice(-LIMITS.historyMessages);
     while (history.length && bytes(JSON.stringify(history)) > LIMITS.historyBytes) history.shift();
     return history;
   }
@@ -329,6 +329,12 @@
     const historyView = find("projectChatHistory"), historyList = find("projectChatHistoryList");
     if (!thread || !input || !form || !send || !historyView || !historyList) throw new TypeError("The project chat markup is incomplete.");
     const chatMenu = document.createElement("div");
+    const welcome = document.createElement("p");
+    welcome.className = "project-chat-welcome";
+    welcome.textContent = "I’m your AI assistant. I can perform any action on this site for you.\nEnter your request below in your preferred language.";
+    // Older workspaces and ZIP imports have no originating chat message.
+    const previousQuestions = document.createElement("div");
+    previousQuestions.className = "project-chat-questions";
     chatMenu.className = "ui-context-menu ui-menu-list ui-panel ui-scroll-region";
     chatMenu.id = "projectChatMenu";
     chatMenu.setAttribute("role", "menu");
@@ -581,8 +587,10 @@
       copy.appendChild(svg);
       actions.appendChild(copy);
       meta.append(time, actions);
-      article.append(progress, content, notice, meta);
-      const row = { article, content, progress, meta, time, actions, copy, key: null,
+      const questions = document.createElement("div");
+      questions.className = "project-chat-questions";
+      article.append(progress, content, questions, notice, meta);
+      const row = { article, content, questions, progress, meta, time, actions, copy, key: null,
         workToggle, workLabel, workEvents, announcement, notice, expanded: null, activityChoice: null, autoFolded: false, workKey: "", announcementKey: "" };
       workToggle.addEventListener("click", () => {
         followingLatest = false;
@@ -684,12 +692,94 @@
       trimWork(message.work);
     }
 
+    function renderQuestions(container, records) {
+      const key = JSON.stringify(records);
+      if (container.dataset.scope !== scopeStamp(scope) || container.questionKey !== key) {
+        container.dataset.scope = scopeStamp(scope);
+        container.questionKey = key;
+        container.replaceChildren();
+        for (const record of records) {
+          const card = document.createElement("section");
+          card.className = "project-task-dialogue";
+          card.dataset.taskDialogueId = record.id;
+          const title = document.createElement("strong");
+          title.textContent = (record.kind === "next" ? "Next step" : "Clarifying question") + " · " + record.id;
+          const prompt = document.createElement("p");
+          prompt.textContent = record.message;
+          card.append(title, prompt);
+          container.append(card);
+          if (record.submitted) {
+            card.classList.add("is-complete");
+            const answer = document.createElement("p");
+            answer.className = "project-task-dialogue-answer";
+            answer.textContent = record.answer || "Answered in chat";
+            card.append(answer);
+            continue;
+          }
+          const expected = scopeStamp(scope);
+          const reply = text => {
+            if (card.isConnected && !active && !externalBusy && actionIsCurrent(expected) && text.trim()) {
+              void submit(record.id + ": " + text.trim());
+            }
+          };
+          const choices = document.createElement("div");
+          choices.className = "project-task-dialogue-choices";
+          for (const [index, option] of record.options.entries()) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "ui-action ui-action--compact secondary-btn";
+            button.textContent = (index + 1) + ". " + option;
+            button.addEventListener("click", () => reply(option));
+            choices.append(button);
+          }
+          const form = document.createElement("form");
+          form.className = "project-task-dialogue-custom";
+          const field = document.createElement("textarea");
+          field.className = "ui-text-input ui-scroll-region";
+          field.rows = 2;
+          field.maxLength = 2048;
+          field.placeholder = "Write your own answer";
+          field.setAttribute("aria-label", "Your answer to " + record.id);
+          field.value = record.draft ?? record.answer;
+          const sendAnswer = document.createElement("button");
+          sendAnswer.type = "submit";
+          sendAnswer.className = "ui-action ui-action--compact";
+          sendAnswer.textContent = "Send answer";
+          sendAnswer.disabled = !field.value.trim();
+          field.addEventListener("input", () => {
+            sendAnswer.disabled = !field.value.trim() || !!active || externalBusy;
+            if (card.isConnected && actionIsCurrent(expected)) {
+              try { options.saveQuestionDraft?.(record.id, field.value); }
+              catch { notice("warning", "The question draft could not be saved. Shorten it before leaving this chat."); }
+            }
+          });
+          form.addEventListener("submit", event => { event.preventDefault(); reply(field.value); });
+          form.append(field, sendAnswer);
+          card.append(choices, form);
+        }
+      }
+      const busy = !!active || externalBusy;
+      for (const button of container.querySelectorAll("button")) {
+        button.disabled = busy || (button.type === "submit" && !button.form?.querySelector("textarea")?.value.trim());
+      }
+      for (const field of container.querySelectorAll("textarea")) field.disabled = busy;
+    }
+
     function renderThread(clear = false) {
       if (clear) { messageTools?.closeEditor?.(); thread.replaceChildren(); rows.clear(); }
       const visible = activeMessages(conversation);
+      const questions = options.getQuestions?.() || [];
+      const firstThread = conversation.id === collection.threads[0]?.id;
+      const inherited = firstThread ? questions.filter(record => !collection.threads.some(item =>
+        item.id === record.chatOrigin?.threadId && item.messages.some(message => message.id === record.chatOrigin.messageId))) : [];
+      renderQuestions(previousQuestions, inherited);
+      if (inherited.length) thread.prepend(previousQuestions);
+      else previousQuestions.remove();
+      if (!visible.length && !inherited.length && scope?.instanceId) thread.append(welcome);
+      else welcome.remove();
       const valid = new Set(visible.map(message => message.id));
       for (const [id, row] of rows) if (!valid.has(id)) { row.article.remove(); rows.delete(id); }
-      let anchor = thread.firstElementChild;
+      let anchor = inherited.length ? previousQuestions.nextElementSibling : thread.firstElementChild;
       for (const message of visible) {
         let row = rows.get(message.id);
         if (!row) { row = makeRow(message); rows.set(message.id, row); }
@@ -700,6 +790,8 @@
         row.content.hidden = pending && !message.content;
         row.meta.hidden = pending;
         renderWork(row, message);
+        if (message.role === "assistant") renderQuestions(row.questions, questions.filter(record =>
+          record.chatOrigin?.threadId === conversation.id && record.chatOrigin.messageId === message.id));
         const key = `${message.role}\0${message.status}\0${message.content}`;
         if (row.key !== key) {
           row.key = key;
@@ -810,7 +902,7 @@
       if (bytes(message) > LIMITS.draftBytes) { notice("warning", "A message can contain at most 16 KiB of text."); return false; }
       if (!flush()) return false;
       const parentId = reusedUser ? reusedUser.parentId : edited ? edited.parentId : conversation.activeLeafId;
-      const history = requestHistory(activeMessages(conversation, parentId));
+      const history = requestHistory(activeMessages(conversation, parentId), message => messageMarkdown(message, conversation));
       const createdAt = Date.now();
       let id;
       do { id = `chat-${createdAt}-${++sequence}`; }
@@ -843,7 +935,7 @@
       tickWorkClock(run);
       input.focus({ preventScroll: true });
       try {
-        const result = await options.request({ message, history, signal: run.controller.signal, scope: { ...run.scope },
+        const result = await options.request({ message, history, signal: run.controller.signal, scope: { ...run.scope }, assistantId: run.assistantId,
           requestSource: requestSource === "review" ? "review" : "message",
           onProgress: progress => {
             if (active !== run || run.cancelled) return;
@@ -917,7 +1009,29 @@
           return false;
         }
         scope = target;
+        if (result.afterSave) {
+          // A navigation may switch the active project. Commit its answer to
+          // the originating thread before handing control back to the page.
+          active = null;
+          busyChanged(false);
+          try { await result.afterSave(); }
+          catch (error) {
+            const detail = error instanceof TypeError ? "The control is unavailable." : error?.message || "The control is unavailable.";
+            notice("error", "Workspace action could not be completed.", error);
+            if (scopeStamp(target) === scopeStamp(scopeOf(options.getContext() || {}))) {
+              setConversation({ ...conversation, messages: conversation.messages.map(item => item.id === run.assistantId
+                ? { ...item, content: bounded(response + "\n\n" + detail, LIMITS.messageBytes) } : item) });
+              persist(target);
+            }
+          }
+        }
         renderThread();
+        const firstQuestion = rows.get(run.assistantId)?.questions.querySelector(".project-task-dialogue:not(.is-complete)");
+        if (firstQuestion && followingLatest && thread.clientHeight) {
+          followingLatest = false;
+          thread.scrollTop += firstQuestion.getBoundingClientRect().top - thread.getBoundingClientRect().top - 8;
+          updateJump();
+        }
         return true;
       } catch (error) {
         if (active !== run || run.cancelled) return false;
@@ -1084,9 +1198,18 @@
       chatMenu.querySelector("button")?.focus({ preventScroll: true });
     }
 
+    function messageMarkdown(message, item) {
+      if (message.role !== "assistant") return message.content;
+      const questions = (options.getQuestions?.() || []).filter(record =>
+        record.chatOrigin?.threadId === item.id && record.chatOrigin.messageId === message.id);
+      return [message.content, ...questions.map(record => [
+        record.id + ": " + record.message, ...record.options.map((option, index) => (index + 1) + ". " + option),
+      ].join("\n"))].join("\n\n");
+    }
+
     function exportChat(item) {
       const markdown = `# ${item.title}\n\n` + activeMessages(item).filter(message => message.content.trim())
-        .map(message => `## ${message.role === "user" ? "You" : "Assistant"}\n\n${message.content}\n`).join("\n");
+        .map(message => `## ${message.role === "user" ? "You" : "Assistant"}\n\n${messageMarkdown(message, item)}\n`).join("\n");
       const url = window.URL.createObjectURL(new window.Blob([markdown], { type: "text/markdown;charset=utf-8" }));
       const link = document.createElement("a"); link.href = url;
       link.download = `${item.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, "-").slice(0, 100) || "Chat"}.md`;
@@ -1158,7 +1281,7 @@
       if (!message?.content) return;
       try {
         if (!window.navigator?.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser.");
-        await window.navigator.clipboard.writeText(message.content);
+        await window.navigator.clipboard.writeText(messageMarkdown(message, conversation));
         notice("success", "Message copied.");
       } catch (error) { notice("error", "The message could not be copied.", error); }
     }

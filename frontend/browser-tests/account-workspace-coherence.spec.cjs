@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const archive = require("../../public/avr-mini-project-archive.js");
 const publicRoot = path.resolve(__dirname, "../../public");
-const workspaceKey = "ud_avr_programming_state_v7", syncKey = "ud_avr_ai_account_sync_v1", dirtyKey = "ud_avr_ai_local_dirty_v1";
+const workspaceKey = "ud_avr_programming_state_v8", syncKey = "ud_avr_ai_account_sync_v1", dirtyKey = "ud_avr_ai_local_dirty_v1";
 const accountKey = "workspace-coherence-account";
 
 function definition(name) {
@@ -154,7 +154,8 @@ async function mutateAll(page, label) {
     const append = (selector, text) => { const cm = document.querySelector(selector).CodeMirror; cm.replaceRange(text, { line: cm.lastLine(), ch: cm.getLine(cm.lastLine()).length }, null, "+input"); };
     append("#editorHost .CodeMirror", "\n// " + label + " source");
     append("#projectDocumentationScroll .CodeMirror", "\n" + label + " description");
-    append("#projectInstructionDropZone .CodeMirror", "\n" + label + " requirements");
+    const workspace = window.UartDebugAvrAiWorkspace;
+    workspace.setInstruction(workspace.getInstruction().markdown + "\n" + label + " requirements");
     const input = document.querySelector("#projectChatInput"); input.value = label + " chat draft"; input.dispatchEvent(new Event("input", { bubbles: true }));
   }, label);
 }

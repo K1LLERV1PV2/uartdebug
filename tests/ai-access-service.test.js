@@ -3159,15 +3159,23 @@ test("account revisions reject cached clients that drop structured draft or proj
   const context = service.authenticateAccountRequest(request(login.cookie), new MockResponse());
   const data = unifiedProjectsFixture();
   const record = { id: "AI-1", kind: "question", anchor: { title: "", number: "", level: 0 },
-    message: "Which pin?", options: ["PA3", "PA4"], answer: "PA4", choice: 1, submitted: false };
+    message: "Which pin?", options: ["PA3", "PA4"], answer: "PA4", choice: 1, submitted: false,
+    chatOrigin: { threadId: "chat-1", messageId: "reply-1" } };
   data.draftCanvas.dialogue = [record];
+  data.draftCanvas.modelYaml = "format: 2\n";
   data.miniProjects.blink.canvas.dialogue = [record];
   const save = (data, baseRevision) => service.writeAccountWorkspace(context, "files", { baseRevision, expectedAccountKey: context.accountKey, data });
   save(data, 0);
+  const noModel = structuredClone(data);
+  delete noModel.draftCanvas.modelYaml;
+  assert.throws(() => save(noModel, 1), error => error.code === "account_workspace_migration_required");
   for (const scope of ["draft", "project"]) {
     const cached = structuredClone(data);
     delete (scope === "draft" ? cached.draftCanvas : cached.miniProjects.blink.canvas).dialogue;
     assert.throws(() => save(cached, 1), error => error.code === "account_workspace_migration_required");
+    const unlinked = structuredClone(data);
+    delete (scope === "draft" ? unlinked.draftCanvas : unlinked.miniProjects.blink.canvas).dialogue[0].chatOrigin;
+    assert.throws(() => save(unlinked, 1), error => error.code === "account_workspace_migration_required");
   }
   assert.deepEqual(service.readAccountWorkspace(context).documents.files.data, data);
   const updated = structuredClone(data);

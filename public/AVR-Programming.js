@@ -126,6 +126,7 @@
     markdown: DEFAULT_PROJECT_INSTRUCTION,
     locale: "",
     annotations: [],
+    dialogue: [],
     target: { mcu: "", packageName: "" },
     authorship: {
       schemaVersion: MARKDOWN_AUTHORSHIP_SCHEMA_VERSION,
@@ -143,8 +144,6 @@
   let projectInstructionStorageReadFailed = false;
   let projectInstructionRenderFrame = null;
   let projectInstructionEditor = null;
-  let projectInstructionEditorSyncing = false;
-  let projectInstructionCompositionActive = false;
   const markdownLiveEditors = new Map();
   let canvasSupportedDevices = null;
   let devicePanelState = "expanded";
@@ -182,8 +181,6 @@
   let projectAiLatestQuota = null;
   let workspaceResizeFrame = null;
   let workspaceTransitionTimer = null;
-  let pendingSpecificationReveal = null;
-  let pendingTaskDialogueReveal = null;
   let workspaceTransitionFrame = null;
   const workspaceTextAnimations = new Map();
   const workspaceMotionScrollAnchors = new Map();
@@ -1735,6 +1732,8 @@
           mediaType: guide.mediaType || defaultMediaTypes.guide,
           locale: guide.locale || "",
           label: guide.label || guide.locale || "",
+          ...(guide.assets?.length ? { assets: normalizeProjectAssets(guide.assets) } : {}),
+          ...(guide.assetBaseUrl ? { assetBaseUrl: guide.assetBaseUrl } : {}),
         },
       ];
     });
@@ -2001,11 +2000,12 @@
         project.fileNames = project.fileNames || {};
         project.fileNames[name] = file.name;
         if (role === "guide") {
+          const oldGuide = Object.values(existing.guides || {}).find(guide => guide.fileName === name);
           project.guides = project.guides || {};
           project.guides[locale] = {
             locale, fileName: name, label: file.label || locale,
-            mediaType: "text/markdown", assets: normalizeProjectAssets(file.assets),
-            assetBaseUrl: file.assetBaseUrl || "",
+            mediaType: "text/markdown", assets: normalizeProjectAssets(file.assets ?? oldGuide?.assets),
+            assetBaseUrl: file.assetBaseUrl ?? oldGuide?.assetBaseUrl ?? "",
           };
           project.selectedLocale = project.defaultLocale = locale;
           project.files.guide = name;
@@ -2618,11 +2618,7 @@
       }).catch(() => {});
     }
     if (!completing) workspaceTextAnimations.clear();
-    if (completing && pendingSpecificationReveal) {
-      const instruction = pendingSpecificationReveal;
-      pendingSpecificationReveal = null;
-      window.requestAnimationFrame(() => revealSpecificationQuestions(instruction));
-    }
+    if (completing) container?.dispatchEvent(new Event("workspace-layout-settled"));
   }
 
   function measureWorkspaceContent() {
@@ -2794,20 +2790,15 @@
   }
 
   function resizeWorkspacePanel(index, requested, { persist = true } = {}) {
-    renderWorkspaceWidths(
-      resizeWorkspacePanels(getWorkspaceWidths(), getWorkspacePanelSpecs(), index, requested),
-      { persist }
-    );
-  }
-
-  function revealSpecificationQuestions(instruction) {
-    if (projectInstructionDocument !== instruction ||
-        projectAiColumnWidth > WORKSPACE_PANEL_COMPACT_THRESHOLD) return;
-    if (workspaceTransitionTimer !== null) {
-      pendingSpecificationReveal = instruction;
-      return;
+    const widths = getWorkspaceWidths(), specs = getWorkspacePanelSpecs();
+    renderWorkspaceWidths(resizeWorkspacePanels(widths, specs, index, requested), { persist });
+    if (widths[index] === specs[index].compact && requested >= specs[index].min &&
+        getWorkspaceWidths()[index] === specs[index].compact && workspaceTransitionTimer === null) {
+      const fromLeft = index > 0 && (index === 3 || widths[index - 1] > specs[index - 1].compact);
+      const boundary = fromLeft ? index - 1 : index;
+      const step = Math.max(WORKSPACE_PANEL_REOPEN_DISTANCE, specs[index].min - widths[index]);
+      renderWorkspaceBoundary(widths, specs, boundary, fromLeft ? -step : step, { persist });
     }
-    resizeWorkspacePanel(1, PROJECT_AI_COLUMN_DEFAULT_WIDTH, { persist: false });
   }
 
   function syncEditorCollapseState(collapsed = editorCollapsed) {
@@ -3007,7 +2998,7 @@
     // The matching inward offset also needs a visible radius at the bend.
     // A shallower curve pinches that radius down to about two pixels.
     const curveDepth = 52;
-    let previousCapsuleCurveTop = 0;
+    let previousCapsuleCurveTop = null;
     let previousPaneRight = 0;
     for (const [index, pane] of panes.entries()) {
       const contour = pane.querySelector(":scope > [data-panel-action-contour]");
@@ -3021,7 +3012,7 @@
       const capsuleCurveTop = actions ? actions.getBoundingClientRect().bottom - bounds.top + 12 : 0;
       const overhang = actions ? rail : 0;
       const right = bodyRight + overhang;
-      const notch = pane.classList.contains("panel-action-notched") ? rail : 0;
+      const notch = pane.classList.contains("panel-action-notched") && previousCapsuleCurveTop !== null ? rail : 0;
       // Keep both top corners inside the narrowest compact panel's contour.
       const radius = Math.min(15, Math.max(0, (right - notch - 0.5) / 2));
       const bottomRadius = Math.min(15, Math.max(0, (bodyRight - 0.5) / 2));
@@ -3047,13 +3038,13 @@
       outline += ` Q${notch + 0.5} 0.5 ${notch + radius} 0.5 Z`;
       const viewBox = `0 0 ${bounds.width + overhang} ${bounds.height}`;
       if (contour.getAttribute("viewBox") !== viewBox) contour.setAttribute("viewBox", viewBox);
-      pane.style.setProperty("--panel-left-notch-bottom", `${notchBottom}px`);
+      pane.style.setProperty("--panel-left-notch-bottom", `${notch ? notchBottom : 0}px`);
       for (const [selector, path] of [[".panel-action-outline", outline],
         [".panel-action-fill", outline]]) {
         const element = contour.querySelector(selector);
         if (element?.getAttribute("d") !== path) element?.setAttribute("d", path);
       }
-      previousCapsuleCurveTop = bounds.top + capsuleCurveTop;
+      previousCapsuleCurveTop = actions ? bounds.top + capsuleCurveTop : null;
       previousPaneRight = bounds.right;
     }
     const moving = container.classList.contains("is-workspace-transitioning") ||
@@ -3683,7 +3674,11 @@
       });
       const embeddedUrl =
         matchedAsset?.dataUrl || matchedAsset?.url || matchedAsset?.content || "";
-      if (isSafeRasterDataUrl(embeddedUrl)) return embeddedUrl;
+      if (isSafeRasterDataUrl(embeddedUrl) || /^data:image\/svg\+xml;base64,/i.test(embeddedUrl)) return embeddedUrl;
+      if (matchedAsset?.mediaType === "image/svg+xml" && /^\s*(?:<\?xml\s[^?]*\?>\s*)?<svg[\s/>]/.test(matchedAsset.content || "")) {
+        const bytes = new TextEncoder().encode(matchedAsset.content);
+        return "data:image/svg+xml;base64," + btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
+      }
 
       const assetBaseUrl = context?.guide?.assetBaseUrl || "";
       if (assetBaseUrl) {
@@ -3748,6 +3743,7 @@
       locale,
       annotations: [],
       dialogue,
+      ...(typeof source.modelYaml === "string" && source.modelYaml.trim() ? { modelYaml: source.modelYaml } : {}),
       ...(source.target && typeof source.target === "object" ? { target: {
         mcu: String(source.target.mcu || "").toLowerCase(),
         packageName: String(source.target.packageName || ""),
@@ -3881,6 +3877,15 @@
     projectChatController = window.UartDebugProjectChat.create({
       root: document.querySelector(".project-chat-panel"),
       getContext: getProjectChatContext,
+      getQuestions: () => projectInstructionDocument.dialogue.filter(record => ["question", "next"].includes(record.kind)),
+      saveQuestionDraft(id, draft) {
+        const records = projectInstructionDocument.dialogue;
+        const original = records.find(record => record.id === id && !record.submitted);
+        if (!original || (original.draft || "") === draft) return;
+        const dialogue = projectFormat.normalizeTaskDialogue(records.map(record => record === original ? { ...record, draft } : record));
+        projectInstructionDocument = { ...projectInstructionDocument, dialogue };
+        persistProjectInstruction({ recover: true });
+      },
       save: saveProjectConversation,
       request: requestProjectChat,
       onBusy: setProjectAiFormBusy,
@@ -4473,6 +4478,16 @@
     cache
   ) {
     if (!element) return;
+    if (state.editor.getOption?.("readOnly")) {
+      element.addEventListener("click", event => {
+        const link = event.target.closest?.('a[href^="#"]');
+        const offset = link && cache?.targetOffsets?.get(link.hash.slice(1));
+        if (!Number.isSafeInteger(offset)) return;
+        event.preventDefault();
+        state.editor.scrollIntoView(state.editor.posFromIndex(offset), 32);
+      });
+      return;
+    }
     const navigate = (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -4589,66 +4604,16 @@
     return widget;
   }
 
-  function createTaskDialogueCard(record, updateAnswer) {
+  function createTaskRecordCard(record) {
     const card = document.createElement("section");
     card.className = "project-task-dialogue";
     card.dataset.taskDialogueId = record.id;
     card.contentEditable = "false";
     const title = document.createElement("strong");
-    title.textContent = ({
-      question: "Clarifying question", requirement: "Agreed requirement",
-      decision: "Technical decision", note: "Note", next: "Next step",
-    })[record.kind] + " · " + record.id;
+    title.textContent = ({ requirement: "Agreed requirement", decision: "Technical decision", note: "Note" })[record.kind];
     const message = document.createElement("p");
     message.textContent = record.message;
     card.append(title, message);
-    if (!["question", "next"].includes(record.kind)) return card;
-    if (record.submitted) {
-      card.classList.add("is-complete");
-      const answer = document.createElement("p");
-      answer.className = "project-task-dialogue-answer";
-      answer.textContent = record.answer ? "Answer: " + record.answer : "Addressed in the task";
-      card.append(answer);
-      return card;
-    }
-    const choices = document.createElement("div");
-    choices.className = "project-task-dialogue-choices";
-    choices.setAttribute("role", "group");
-    choices.setAttribute("aria-label", "Choices for " + record.id);
-    const custom = document.createElement("label");
-    custom.className = "project-task-dialogue-custom";
-    custom.textContent = "Your answer";
-    const field = document.createElement("textarea");
-    field.className = "ui-text-input ui-scroll-region";
-    field.setAttribute("aria-label", "Your answer to " + record.id);
-    field.placeholder = "Write your own answer";
-    field.rows = 2;
-    field.maxLength = 2048;
-    field.value = record.choice == null ? record.answer : "";
-    const markChoice = (button, selected) => {
-      button.setAttribute("aria-pressed", String(selected));
-      button.classList.toggle("secondary-btn", !selected);
-    };
-    const buttons = record.options.map((option, index) => {
-      const button = document.createElement("button");
-      button.className = "ui-action ui-action--compact";
-      button.type = "button";
-      markChoice(button, record.choice === index);
-      button.textContent = (index + 1) + ". " + option;
-      button.addEventListener("click", () => {
-        if (!updateAnswer(option, index)) return;
-        field.value = "";
-        buttons.forEach((item, i) => markChoice(item, index === i));
-      });
-      choices.append(button);
-      return button;
-    });
-    field.addEventListener("input", () => {
-      if (updateAnswer(field.value, null)) buttons.forEach(button => markChoice(button, false));
-    });
-    custom.append(field);
-    if (buttons.length) card.append(choices);
-    card.append(custom);
     return card;
   }
 
@@ -4664,46 +4629,16 @@
       state.taskDialogue = { records, markdown, scope, widgets };
       const headings = records?.length ? projectFormat.v3TaskHeadings(markdown) : [];
       for (const record of records || []) {
+        if (["question", "next"].includes(record.kind)) continue;
         const anchor = record.anchor.level ? projectFormat.findV3TaskHeading(headings, record.anchor) : null;
         const boundary = anchor && headings.find(heading => heading.line > anchor.line && heading.level <= anchor.level);
         const line = boundary ? boundary.line - 1 : state.editor.lastLine();
-        const card = createTaskDialogueCard(record, (answer, choice) => {
-          if (scope !== projectInstructionScopeEpoch) return false;
-          const current = projectInstructionDocument.dialogue;
-          const original = current?.find(item => item.id === record.id);
-          if (!original || original.submitted) return false;
-          if (original.answer === answer && original.choice === choice) return true;
-          const dialogue = current.map(item => item === original ? { ...item, answer, choice } : item);
-          projectInstructionDocument = { ...projectInstructionDocument, revision: projectInstructionDocument.revision + 1, dialogue };
-          state.taskDialogue.records = dialogue;
-          persistProjectInstruction({ recover: true });
-          return true;
-        });
+        const card = createTaskRecordCard(record);
         const widget = state.editor.addLineWidget(line, card, { noHScroll: true, handleMouseEvents: false, showIfHidden: true });
         widgets.set(record.id, { widget, card, line });
       }
     });
     restoreMarkdownLiveScrollAnchor(state.editor, scroll);
-  }
-
-  function revealPendingTaskDialogue(state) {
-    if (state.id !== "instruction" || !pendingTaskDialogueReveal) return;
-    const { id, scope } = pendingTaskDialogueReveal;
-    if (scope !== projectInstructionScopeEpoch) {
-      pendingTaskDialogueReveal = null;
-      return;
-    }
-    if (projectAiColumnWidth <= WORKSPACE_PANEL_COMPACT_THRESHOLD) return;
-    const entry = state.taskDialogue?.widgets.get(id);
-    if (!entry) return;
-    if (!entry.card.isConnected) state.editor.scrollIntoView(CodeMirror.Pos(entry.line, 0), 24);
-    if (!entry.card.isConnected) return;
-    const bounds = entry.card.getBoundingClientRect();
-    const viewport = state.editor.getScrollerElement().getBoundingClientRect();
-    pendingTaskDialogueReveal = null;
-    if (bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
-      state.editor.scrollTo(null, state.editor.getScrollInfo().top + bounds.top - viewport.top - 8);
-    }
   }
 
   function renderMarkdownLivePreviewState(state) {
@@ -4745,7 +4680,7 @@
       return;
     }
     const tree = cache.analysis.tree;
-    const activeLines = getMarkdownEditorActiveLines(state.editor);
+    const activeLines = state.editor.getOption?.("readOnly") ? new Set() : getMarkdownEditorActiveLines(state.editor);
     const viewport = state.editor.getViewport();
     const firstVisibleLine = Math.max(0, viewport.from - 40);
     const lastVisibleLine = Math.min(state.editor.lineCount(), viewport.to + 40);
@@ -4857,6 +4792,11 @@
         }
 
         if (!inViewport) return;
+
+        if (!active && (node.type === "svgDiagram" || node.type === "code" && node.lang?.toLowerCase() === "svg")) {
+          const diagram = getMarkdownLiveRenderedElement(cache, node, "img.ud-markdown-diagram");
+          if (diagram && addMarkdownLiveBlockWidget(state, node, diagram, cache)) return false;
+        }
 
         if (node.type === "table" && !active) {
           const table = getMarkdownLiveRenderedElement(cache, node, "table");
@@ -4997,6 +4937,11 @@
           return;
         }
 
+        if (["link", "linkReference"].includes(node.type) && state.editor.getOption?.("readOnly")) {
+          const link = getMarkdownLiveRenderedElement(cache, node, "a[href]");
+          if (link && addMarkdownLiveInlineWidget(state, node, link, cache)) return false;
+        }
+
         if (node.type === "footnoteReference" && showFootnotes && !active) {
           const renderedReference = getMarkdownLiveRenderedElement(
             cache,
@@ -5061,7 +5006,6 @@
       }
     });
     restoreMarkdownLiveScrollAnchor(state.editor, scrollAnchor);
-    revealPendingTaskDialogue(state);
     state.onHeadings?.(headings);
   }
 
@@ -5104,7 +5048,6 @@
       scheduleMarkdownLivePreview("instruction");
       return;
     }
-    if (projectInstructionCompositionActive) return;
     if (projectInstructionRenderFrame !== null) return;
     projectInstructionRenderFrame = window.requestAnimationFrame(
       renderProjectInstructionPreview
@@ -5122,61 +5065,63 @@
     }
     if (projectInstructionEditor.getValue() === nextMarkdown) return;
 
-    projectInstructionEditorSyncing = true;
-    try {
-      const lastLine = projectInstructionEditor.lastLine();
-      const lastCharacter = (projectInstructionEditor.getLine(lastLine) || "")
-        .length;
-      projectInstructionEditor.replaceRange(
-        nextMarkdown,
-        CodeMirror.Pos(0, 0),
-        CodeMirror.Pos(lastLine, lastCharacter),
-        "+setInstruction"
-      );
-      projectInstructionEditor.save();
-    } finally {
-      projectInstructionEditorSyncing = false;
-    }
+    projectInstructionEditor.setValue(nextMarkdown);
+    projectInstructionEditor.clearHistory?.();
+    projectInstructionEditor.save();
     scheduleProjectInstructionPreview();
   }
 
   function applyProjectInstructionMarkdown(
     markdown,
-    { annotations, dialogue, locale, target, expectedRevision = null, focus = false } = {}
+    { annotations, dialogue, locale, target, modelYaml, expectedRevision = null, focus = false } = {}
   ) {
     if (typeof markdown !== "string") throw new TypeError("The canvas must be Markdown text.");
     if (expectedRevision !== null && projectInstructionDocument.revision !== expectedRevision) {
       throw new Error("The canvas changed while AI was working. Your newer edits were preserved.");
     }
     const previous = projectInstructionDocument;
-    projectInstructionDocument = normalizeProjectInstructionDocument({
+    const next = normalizeProjectInstructionDocument({
       ...previous,
       revision: previous.revision + 1,
       markdown,
       locale: locale === undefined ? previous.locale : locale,
       annotations: annotations === undefined ? previous.annotations : annotations,
       ...(dialogue !== undefined ? { dialogue } : {}),
+      ...(modelYaml !== undefined ? { modelYaml } : {}),
       ...(target ? { target } : {}),
       authorship: mergeMarkdownAuthorshipForReplacement(
         previous.markdown, markdown, previous.authorship, "ai"
       ),
     });
+    const project = projectInstructionInstanceId ? miniProjects[projectInstructionInstanceId] : null;
+    if (project && next.modelYaml) {
+      const identity = projectFormat.v3ProjectIdentity(markdown);
+      if (!identity) throw new Error("The project model requires a named specification.");
+      const modelName = identity.title + ".yaml";
+      const storageName = project.files.specification || uniqueReservedFileName(modelName, new Set());
+      const before = files[storageName] || "";
+      fileAuthorship[storageName] = mergeMarkdownAuthorshipForReplacement(before, next.modelYaml, fileAuthorship[storageName], "ai");
+      files[storageName] = next.modelYaml;
+      project.files.specification = storageName;
+      project.fileNames[storageName] = modelName;
+      if (project.definitionId === "empty-project" && !files[project.files.source]?.trim()) {
+        if (project.displayName === project.title) project.displayName = identity.title;
+        project.title = identity.title;
+        project.contract = projectFormat.V3_CONTRACT;
+        project.canvasName = identity.title + ".md";
+        project.projectPath = "Target_Projects/" + identity.title;
+        project.fileNames[project.files.source] = identity.title + ".c";
+        if (project.files.guide && !files[project.files.guide]?.trim())
+          project.fileNames[project.files.guide] = identity.title + ".Description.md";
+      }
+      delete next.modelYaml;
+    }
+    projectInstructionDocument = next;
     setProjectInstructionEditorValue(projectInstructionDocument.markdown);
     if (target) syncCanvasTargetControls(true);
     scheduleProjectInstructionPreview();
     persistProjectInstruction({ recover: true });
     if (focus) projectInstructionEditor?.focus();
-  }
-
-  function updateProjectInstructionFromUser(markdown, authorship) {
-    projectInstructionDocument = {
-      ...projectInstructionDocument,
-      revision: projectInstructionDocument.revision + 1,
-      markdown,
-      // A manual edit may switch the requirements language. Infer it on the next run.
-      locale: "",
-      authorship,
-    };
   }
 
   function bindProjectInstructionWorkspace() {
@@ -5186,48 +5131,13 @@
       typeof window.CodeMirror?.fromTextArea === "function"
     ) {
       editorElement.value = projectInstructionDocument.markdown;
-      projectInstructionEditor = createMarkdownDocumentEditor(editorElement, { label: "Project specification Markdown" });
+      projectInstructionEditor = createMarkdownDocumentEditor(editorElement, { label: "Project specification Markdown", readOnly: true });
       registerMarkdownLiveEditor("instruction", projectInstructionEditor, {
         getAuthorship: () => projectInstructionDocument.authorship,
         getContextKey: () => "project-instruction",
-        resolveImageUrl: (href) => resolveDocumentationImageUrl(href, null),
+        resolveImageUrl: (href) => resolveDocumentationImageUrl(href, getDocumentationContext(current)),
       });
 
-      const inputField = projectInstructionEditor.getInputField();
-      inputField.addEventListener("compositionstart", () => {
-        projectInstructionCompositionActive = true;
-        setMarkdownLiveComposition("instruction", true);
-        if (projectInstructionRenderFrame !== null) {
-          window.cancelAnimationFrame(projectInstructionRenderFrame);
-          projectInstructionRenderFrame = null;
-        }
-      });
-      inputField.addEventListener("compositionend", () => {
-        projectInstructionCompositionActive = false;
-        setMarkdownLiveComposition("instruction", false);
-        scheduleProjectInstructionPreview();
-      });
-
-      projectInstructionEditor.on("change", (cm, change) => {
-        cm.save();
-        if (projectInstructionEditorSyncing) return;
-        const previousMarkdown = projectInstructionDocument.markdown;
-        const markdown = cm.getValue();
-        updateProjectInstructionFromUser(markdown,
-          updateMarkdownAuthorshipForChange(
-            projectInstructionDocument.authorship,
-            previousMarkdown,
-            change,
-            "human"
-          )
-        );
-        scheduleProjectInstructionPreview();
-            persistProjectInstruction({ recover: true });
-      });
-      projectInstructionEditor.on(
-        "cursorActivity",
-        () => scheduleMarkdownLivePreview("instruction")
-      );
       projectInstructionEditor.on(
         "viewportChange",
         () => scheduleMarkdownLivePreview("instruction")
@@ -5241,16 +5151,6 @@
       });
     } else if (editorElement) {
       editorElement.value = projectInstructionDocument.markdown;
-      editorElement.addEventListener("input", () => {
-        const previousMarkdown = projectInstructionDocument.markdown;
-        updateProjectInstructionFromUser(editorElement.value,
-          createMarkdownAuthorship(
-            editorElement.value,
-            previousMarkdown === editorElement.value ? "original" : "human"
-          )
-        );
-            persistProjectInstruction({ recover: true });
-      });
     }
 
     renderProjectInstructionPreview();
@@ -6946,12 +6846,6 @@
   function setProjectAiFormBusy(busy) {
     projectAiRequestInFlight = !!busy;
     projectChatController?.setExternalBusy?.(!!busy);
-    const button = $("projectCanvasRunBtn");
-    if (button) {
-      button.disabled = !!busy;
-      button.textContent = "Your turn";
-    }
-    $("projectCanvasForm")?.setAttribute("aria-busy", String(!!busy));
   }
 
   function getProjectAiRequestPayload(operation = "analyze") {
@@ -6963,6 +6857,8 @@
     const specification = project?.files.find((file) => file.role === "specification");
     const target = getCanvasTarget();
     const payload = { operation, canvas: { ...getProjectInstructionSnapshot(), target }, ...target };
+    // Custom text is a private draft until the user sends the chat answer.
+    for (const record of payload.canvas.dialogue) delete record.draft;
     if (project && source) {
       payload.currentProject = {
         instanceId: project.instanceId,
@@ -7106,6 +7002,12 @@
     }
     if (data.stage && data.stage !== operation) throw new Error("The response belongs to a different project stage.");
     if (operation === "analyze" && data.kind === "project") throw new Error("Review cannot change project code or resources.");
+    if (data.canvas.modelYaml != null) {
+      if (operation !== "analyze" || typeof data.canvas.modelYaml !== "string" || !data.canvas.modelYaml.trim() ||
+          !projectFormat.v3ProjectIdentity(data.canvas.markdown))
+        throw new Error("The response contains an incompatible project model.");
+      if (request.currentProject) assertProjectAiUpdateIsFresh(request);
+    }
     if (operation !== "analyze" && !(allowChat && operation === "generate") && data.canvas.markdown !== request.canvas.markdown) {
       throw new Error("This stage cannot change the project specification.");
     }
@@ -7126,23 +7028,182 @@
         await window.UartDebugAvrMiniProjects.install(definition, { origin: "ai" });
       } else throw new Error("The response did not specify a project action.");
     }
+    if (Array.isArray(data.canvas.dialogue)) {
+      const drafts = new Map(projectInstructionDocument.dialogue.filter(record => record.draft).map(record => [record.id, record.draft]));
+      for (const record of data.canvas.dialogue) {
+        if (!record.submitted && drafts.has(record.id)) record.draft = drafts.get(record.id);
+      }
+    }
     applyProjectInstructionMarkdown(data.canvas.markdown, {
       annotations: data.canvas.annotations, dialogue: data.canvas.dialogue, locale: data.canvas.locale,
+      modelYaml: operation === "generate" ? null : data.canvas.modelYaml,
       target: data.canvas.target, expectedRevision: baseRevision,
     });
-    const previousQuestions = new Map((request.canvas.dialogue || []).map(record => [record.id, record]));
-    const newQuestion = operation === "analyze" && projectInstructionDocument.dialogue?.find(record =>
-      ["question", "next"].includes(record.kind) && !record.submitted &&
-      (!previousQuestions.has(record.id) || record.options.length > (previousQuestions.get(record.id)?.options.length || 0)));
-    if (newQuestion) {
-      pendingTaskDialogueReveal = { id: newQuestion.id, scope: projectInstructionScopeEpoch };
-      revealSpecificationQuestions(projectInstructionDocument);
-    }
   }
 
-  async function requestProjectChat({ message, history, signal, onProgress, onCommentary, onMessageDelta, onMessageReset, scope, requestSource = "message" }) {
-    const request = { ...getProjectAiRequestPayload(), message, history, requestSource, dialogueVersion: 1 };
+  function siteActionHandlers(request = null) {
+    const panelEditors = [null, projectInstructionEditor, editor, documentationEditor];
+    async function openPanel(index, project, search) {
+      if (project && current !== project.files.source) selectFile(project.files.source);
+      const scopeEpoch = projectInstructionScopeEpoch;
+      const file = current;
+      const whenSettled = async () => {
+        if (workspaceTransitionTimer !== null) await new Promise(resolve =>
+          getCanvasSplitContainer().addEventListener("workspace-layout-settled", resolve, { once: true }));
+        if (file !== current || scopeEpoch !== projectInstructionScopeEpoch) throw new Error("The active project changed.");
+      };
+      await whenSettled();
+      if (getWorkspaceWidths()[index] <= WORKSPACE_PANEL_COMPACT_THRESHOLD) {
+        resizeWorkspacePanel(index, [OUTLINER_DEFAULT_WIDTH, PROJECT_AI_COLUMN_DEFAULT_WIDTH, 440, DOCUMENTATION_DEFAULT_WIDTH][index]);
+        await whenSettled();
+      }
+      const cm = panelEditors[index];
+      const hint = index === 3 && $("projectDescriptionPlaceholder");
+      if (hint && !hint.hidden) {
+        $("projectDocumentationScroll").focus({ preventScroll: true });
+        if (search) {
+          const block = Array.from(hint.children).find(node => node.textContent.toLowerCase().includes(search.toLowerCase()));
+          if (!block) throw new Error("The requested text was not found in this panel.");
+          block.scrollIntoView({ block: "nearest" });
+        }
+        return;
+      }
+      cm?.refresh();
+      cm?.focus();
+      if (!search) return;
+      const offset = cm?.getValue().toLowerCase().indexOf(search.toLowerCase()) ?? -1;
+      if (offset < 0) throw new Error("The requested text was not found in this panel.");
+      const from = cm.posFromIndex(offset), to = cm.posFromIndex(offset + search.length);
+      cm.setSelection(from, to);
+      cm.scrollIntoView({ from, to }, 32);
+    }
+    function selectOption(id, value) {
+      const select = $(id);
+      const option = Array.from(select?.options || []).find(item => !item.disabled &&
+        [item.value, item.label].some(text => text.toLowerCase() === value.toLowerCase()));
+      if (!option || select.disabled) throw new Error("That option is currently unavailable.");
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    function click(id) {
+      const button = $(id);
+      if (!button || button.disabled) throw new Error("This control is currently unavailable.");
+      button.click();
+    }
+    async function nativeControl(id, title) {
+      const operation = captureWorkspaceOperation();
+      const scope = getProjectChatContext();
+      if (!await showSiteConfirm({ title, message: "Continue with " + title + " for the current project?", confirmText: title })) return;
+      assertWorkspaceOperation(operation);
+      const now = getProjectChatContext();
+      if (now.key !== scope.key || now.threadId !== scope.threadId || now.accountEpoch !== scope.accountEpoch) {
+        throw new Error("The workspace changed. Please repeat the request.");
+      }
+      click(id);
+    }
+    return {
+      open_projects: () => openFilesModal(),
+      open_uart: (_project, value) => window.UartDebugTerminalNavigation.open(value),
+      open_notifications: (_project, search) => {
+        const notifications = window.UartDebugNotifications;
+        const match = search && notifications.getAll().find(item =>
+          [item.title, item.message, item.details].some(value => String(value || "").toLowerCase().includes(search.toLowerCase())));
+        if (search && !match) throw new Error("No matching notification was found.");
+        notifications.open(match?.id);
+      },
+      open_account: () => click("projectAiAccountBtn"),
+      open_project: project => selectFile(project.files.source),
+      open_specification: (project, search) => openPanel(1, project, search),
+      open_code: (project, search) => openPanel(2, project, search),
+      open_description: (project, search) => openPanel(3, project, search),
+      open_chat_history: async () => {
+        await openPanel(0);
+        if ($("projectChatHistoryBtn")?.getAttribute("aria-expanded") !== "true") click("projectChatHistoryBtn");
+      },
+      new_chat: () => projectChatController.createChat(),
+      create_project: () => createEmptyProject(),
+      import_project: () => nativeControl("uploadExistingFileCard", "Choose a project ZIP"),
+      rename_project: (project, name) => renameMiniProjectInstance(project.instanceId, name),
+      delete_project: project => deleteFile(project.files.source),
+      download_project: project => downloadFile(project.files.source),
+      download_hex: project => downloadHexForFile(project.files.source),
+      set_chip: (_project, value) => selectOption("mcuSelect", value),
+      set_package: (_project, value) => selectOption("projectPackageSelect", value),
+      compile: () => click("compileBtn"),
+      detect_chip: () => nativeControl("detectChipBtn", "Select serial port"),
+      flash: () => nativeControl("programHexBtn", "Flash MCU"),
+      write_description: (project, markdown) => {
+        if (!project && !request.currentProject) {
+          const name = getDocumentationContext(current).guideFile;
+          if (!name || name !== request.workspace.guideFile || current !== request.workspace.currentFile ||
+              getLiveFileContent(name) !== request.workspace.looseDescription) throw new Error("The active description changed.");
+          const old = files[name], authorship = getFileAuthorship(name);
+          files[name] = markdown;
+          fileAuthorship[name] = mergeMarkdownAuthorshipForReplacement(old, markdown, authorship, "ai");
+          try { persistState({ throwOnError: true }); }
+          catch (error) { files[name] = old; fileAuthorship[name] = authorship; throw error; }
+          if (editor && current === name) editor.setValue(markdown);
+          refreshDocumentationPane({ preserveScroll: true });
+          return;
+        }
+        if (!project || request.currentProject?.instanceId !== project.instanceId) throw new Error("Open the project before editing its Description.");
+        assertProjectAiUpdateIsFresh(request);
+        const snapshot = request.currentProject;
+        updateMiniProjectInstance(project.instanceId, { files: [{ role: "guide", locale: snapshot.guideLocale,
+          name: snapshot.guideName, content: markdown, mediaType: "text/markdown" }] }, { origin: "ai" });
+      },
+    };
+  }
+
+  function siteWorkspaceSnapshot(request) {
+    const values = id => Array.from($(id)?.options || []).filter(option => option.value && !option.disabled).map(option => option.value);
+    const preview = $("projectDescriptionPlaceholder");
+    return {
+      controls: Object.keys(siteActionHandlers()).filter(name => name !== "write_description" || request.currentProject || getDocumentationContext(current).guideFile),
+      currentFile: current || "", guideFile: getDocumentationContext(current).guideFile || "",
+      openPanels: ["Chat", "Specification", "Code", "Description"].filter((_, i) => getWorkspaceWidths()[i] > WORKSPACE_PANEL_COMPACT_THRESHOLD),
+      projects: Object.entries(miniProjects).slice(0, 256).map(([id, p]) => ({ id, title: p.displayName || p.title })),
+      notifications: (window.UartDebugNotifications?.getAll() || []).slice(0, 16)
+        .map(n => [n.title, n.message].filter(Boolean).join(" — ").slice(0, 768)).filter(Boolean),
+      chips: values("mcuSelect"), packages: values("projectPackageSelect"),
+      port: $("adapterStatusText")?.textContent || "",
+      descriptionHint: preview && !preview.hidden ? preview.textContent.trim() : "",
+      looseCode: !request.currentProject && isCFileName(current) ? getLiveFileContent(current) : "",
+      looseDescription: !request.currentProject ? getLiveFileContent(getDocumentationContext(current).guideFile) : "",
+    };
+  }
+
+  function applySiteAction(action, request) {
+    const handlers = siteActionHandlers(request);
+    if (!action || !Object.hasOwn(handlers, action.name) || typeof action.value !== "string" ||
+        !request.workspace.controls.includes(action.name)) throw new Error("Unknown workspace action.");
+    const id = action.projectId || request.currentProject?.instanceId;
+    const target = id && Object.hasOwn(miniProjects, id) ? miniProjects[id] : null;
+    if (action.projectId && (!target || !request.workspace.projects.some(p => p.id === id))) throw new Error("This project is no longer available.");
+    if (!target && ["open_project", "rename_project", "delete_project", "download_project", "download_hex"].includes(action.name)) {
+      throw new Error("Choose a project for this action.");
+    }
+    if (action.projectId && id !== request.currentProject?.instanceId &&
+        !["open_project", "open_description", "open_specification", "open_code", "download_project", "delete_project", "rename_project", "download_hex"].includes(action.name)) {
+      throw new Error("Open the requested project first.");
+    }
+    return handlers[action.name](target && { ...target, instanceId: id }, action.value);
+  }
+
+  async function requestProjectChat({ message, history, signal, onProgress, onCommentary, onMessageDelta, onMessageReset, scope, assistantId, requestSource = "message" }) {
+    const request = { ...getProjectAiRequestPayload(), message, history, requestSource, dialogueVersion: 2 };
     delete request.operation;
+    if (requestSource === "message") request.workspace = siteWorkspaceSnapshot(request);
+    const explicitReply = /^(AI-[1-9]\d{0,11}):\s*([\s\S]+)$/.exec(message);
+    if (explicitReply) {
+      const record = request.canvas.dialogue.find(item => item.id === explicitReply[1] && !item.submitted);
+      if (record) {
+        const answer = explicitReply[2].trim();
+        const choice = record.options.indexOf(answer);
+        record.choice = choice === -1 ? null : choice;
+        record.answer = answer;
+      }
+    }
     const accountEpoch = projectAiAccountWorkspaceEpoch;
     const accountKey = projectAiAuthSession?.accountKey || null;
     const scopeEpoch = projectInstructionScopeEpoch;
@@ -7168,10 +7229,22 @@
         throw new Error("Review cannot change project code or documentation.");
       }
       if (typeof data.message !== "string" || !data.message.trim()) throw new Error("The assistant returned an empty response.");
+      if (assistantId && Array.isArray(data.canvas?.dialogue)) {
+        const prior = new Map(request.canvas.dialogue.map(item => [item.id, item]));
+        for (const record of data.canvas.dialogue) {
+          const previous = prior.get(record.id);
+          if (["question", "next"].includes(record.kind) &&
+              (!previous || (!previous.chatOrigin && !previous.options.length && record.options.length))) {
+            record.chatOrigin = { threadId: scope.threadId, messageId: assistantId };
+          }
+        }
+      }
       projectChatApplyingResponse = true;
       try { await applyProjectAiResponse(data, request, data.stage, scopeEpoch, { allowChat: true }); }
       finally { projectChatApplyingResponse = false; }
-      return { message: data.message, scope: getProjectChatContext() };
+      if (data.siteAction && (data.stage !== "chat" || !request.workspace)) throw new Error("Unexpected workspace action.");
+      return { message: data.message, scope: getProjectChatContext(),
+        ...(data.siteAction ? { afterSave: () => applySiteAction(data.siteAction, request) } : {}) };
     } finally {
       if (projectAiAuthSession?.mode === "google" && !quotaUpdated && !signal.aborted) {
         void fetchProjectAiAuthSession().catch(() => {});
@@ -7220,12 +7293,6 @@
         void fetchProjectAiAuthSession().catch(() => {});
       }
     }
-  }
-
-  function handleProjectCanvasSubmit(event) {
-    event.preventDefault();
-    if (projectChatController) void projectChatController.submit("Your turn.");
-    else void submitProjectCanvas();
   }
 
   function getDevicePanelHeightForState(state) {
@@ -7485,6 +7552,8 @@
     const markdown = documentationEditor
       ? documentationEditor.getValue()
       : markdownEditor.value;
+    const placeholder = $("projectDescriptionPlaceholder");
+    if (placeholder) placeholder.hidden = !!markdown;
     if (previousMarkdown !== markdown) {
       fileAuthorship[guideFile] = change
         ? updateMarkdownAuthorshipForChange(getFileAuthorship(guideFile), previousMarkdown, change, "human")
@@ -7543,7 +7612,10 @@
       viewportMargin: 30,
       autofocus: false,
       extraKeys: {
-        Tab(editor) { editor.replaceSelection("  ", "end", "+input"); },
+        Tab(editor) {
+          if (editor.getOption("readOnly")) return CodeMirror.Pass;
+          editor.replaceSelection("  ", "end", "+input");
+        },
       },
     });
     cm.setSize("100%", "100%");
@@ -7559,6 +7631,11 @@
   }
 
   function bindDocumentationWorkspace() {
+    $("projectDescriptionPlaceholder")?.addEventListener("click", event => {
+      if (event.target.closest("pre") || window.getSelection()?.toString()) return;
+      if (documentationEditor) documentationEditor.focus();
+      else $("projectDocumentationEditor")?.focus();
+    });
     const editorElement = $("projectDocumentationEditor");
     if (editorElement) {
       editorElement.readOnly = true;
@@ -7627,6 +7704,8 @@
     setDocumentationNotice();
     const canEdit = !!guideFile && hasFile(guideFile);
     const markdown = canEdit ? getLiveFileContent(guideFile) : "";
+    const placeholder = $("projectDescriptionPlaceholder");
+    if (placeholder) placeholder.hidden = !getMiniProjectForFile(current) || !!markdown;
     const wrapper = documentationEditor?.getWrapperElement?.();
     setDocumentationEditorValue(markdown);
     markdownEditor.hidden = false;
@@ -8244,7 +8323,6 @@
         fileUploadInput.click();
       });
 
-    $("projectCanvasForm")?.addEventListener("submit", handleProjectCanvasSubmit);
     bindCanvasTargetControls();
     projectAiAccountBtn &&
       projectAiAccountBtn.addEventListener("click", handleProjectAiAccountAction);

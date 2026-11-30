@@ -34,7 +34,8 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/avr/ai/projects/" + project.id) return json(200, { ok: true, project });
   if (url.pathname.startsWith("/api/")) return json(404, { ok: false, code: "browser_fixture_unknown_route" });
   try {
-    const route = url.pathname === "/avr" ? "/avr.html" : url.pathname === "/" ? "/index.html" : url.pathname;
+    const route = url.pathname === "/" ? "/index.html" :
+      ["/avr", "/uart"].includes(url.pathname) ? url.pathname + ".html" : url.pathname;
     const file = path.resolve(publicRoot, "." + decodeURIComponent(route));
     if (!file.startsWith(publicRoot + path.sep) || !fs.statSync(file).isFile()) return json(404, { ok: false });
     const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
