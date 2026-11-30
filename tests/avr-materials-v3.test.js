@@ -84,6 +84,9 @@ test("UartDebug3 uses its pinned index and device headers without disclosing ord
   const route = await lookup({ operation: "read", documentId: topic });
   assert.equal(route.topic.locations[0].documentId, gpio);
   assert.equal(route.topic.reviewStatus, "reviewed_subset");
+  assert.match(route.results[0].text, /Set the output latch/);
+  assert.equal(route.results[0].documentId, gpio);
+  assert.equal((await lookup({ operation: "read", documentId: gpio, sectionId: route.topic.locations[0].selector })).results[0].sha256, route.results[0].sha256);
   assert.match((await lookup({ operation: "read", documentId: gpio })).results[0].text, /DIRSET/);
   const registers = await lookup({ operation: "registers", query: "PORTB_DIRSET" });
   assert.equal(registers.documentId, "Software_References/Device_Headers/iotn1624.h");

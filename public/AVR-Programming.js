@@ -144,6 +144,7 @@
   let projectInstructionStorageReadFailed = false;
   let projectInstructionRenderFrame = null;
   let projectInstructionEditor = null;
+  let specificationSearchMatch = null;
   const markdownLiveEditors = new Map();
   let canvasSupportedDevices = null;
   let devicePanelState = "expanded";
@@ -5058,9 +5059,8 @@
     const nextMarkdown = String(markdown ?? "");
     const editorElement = $("projectInstructionEditor");
     if (!projectInstructionEditor) {
-      if (editorElement && editorElement.value !== nextMarkdown) {
-        editorElement.value = nextMarkdown;
-      }
+      if (editorElement?.matches("textarea")) editorElement.value = nextMarkdown;
+      else if (editorElement) editorElement.textContent = nextMarkdown;
       return;
     }
     if (projectInstructionEditor.getValue() === nextMarkdown) return;
@@ -5121,7 +5121,50 @@
     if (target) syncCanvasTargetControls(true);
     scheduleProjectInstructionPreview();
     persistProjectInstruction({ recover: true });
-    if (focus) projectInstructionEditor?.focus();
+    if (focus) focusSpecification();
+  }
+
+  function focusSpecification() {
+    (projectInstructionEditor?.getScrollerElement() || $("projectInstructionEditor"))?.focus({ preventScroll: true });
+  }
+
+  function bindSpecificationReader(scroller, content) {
+    scroller.tabIndex = 0;
+    scroller.setAttribute("role", "document");
+    scroller.setAttribute("aria-labelledby", "projectInstructionTitle");
+
+    if (projectInstructionEditor) {
+      // Keep CodeMirror's Markdown rendering, but give pointer selection to the browser.
+      scroller.setAttribute("cm-ignore-events", "true");
+      for (const attribute of ["tabindex", "role", "aria-label", "aria-readonly", "aria-multiline"]) {
+        content.removeAttribute(attribute);
+      }
+    }
+    scroller.addEventListener("pointerdown", () => specificationSearchMatch?.clear());
+    scroller.addEventListener("keydown", event => {
+      if (projectInstructionEditor && (event.key === "Home" || event.key === "End")) {
+        event.preventDefault();
+        const lastLine = projectInstructionEditor.lastLine();
+        projectInstructionEditor.scrollIntoView(event.key === "Home" ? { line: 0, ch: 0 }
+          : { line: lastLine, ch: projectInstructionEditor.getLine(lastLine).length });
+      } else if (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        window.getSelection()?.selectAllChildren(content);
+      }
+    });
+    scroller.addEventListener("copy", event => {
+      // Stop CodeMirror from copying its last logical line over the native selection.
+      event.stopPropagation();
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || !event.clipboardData) return;
+      const range = selection.getRangeAt(0);
+      if (range.startContainer === content && range.startOffset === 0 &&
+          range.endContainer === content && range.endOffset === content.childNodes.length) {
+        // The reader virtualizes longer files. Select all still copies the whole document.
+        event.clipboardData.setData("text/plain", projectInstructionDocument.markdown);
+        event.preventDefault();
+      }
+    }, { capture: true });
   }
 
   function bindProjectInstructionWorkspace() {
@@ -5131,7 +5174,8 @@
       typeof window.CodeMirror?.fromTextArea === "function"
     ) {
       editorElement.value = projectInstructionDocument.markdown;
-      projectInstructionEditor = createMarkdownDocumentEditor(editorElement, { label: "Project specification Markdown", readOnly: true });
+      projectInstructionEditor = createMarkdownDocumentEditor(editorElement, { label: "Project specification", readOnly: "nocursor" });
+      bindSpecificationReader(projectInstructionEditor.getScrollerElement(), projectInstructionEditor.getInputField());
       registerMarkdownLiveEditor("instruction", projectInstructionEditor, {
         getAuthorship: () => projectInstructionDocument.authorship,
         getContextKey: () => "project-instruction",
@@ -5150,7 +5194,12 @@
         projectInstructionEditor?.refresh();
       });
     } else if (editorElement) {
-      editorElement.value = projectInstructionDocument.markdown;
+      const source = document.createElement("pre");
+      source.id = editorElement.id;
+      source.className = "markdown-document-source ui-scroll-region";
+      bindSpecificationReader(source, source);
+      source.textContent = projectInstructionDocument.markdown;
+      editorElement.replaceWith(source);
     }
 
     renderProjectInstructionPreview();
@@ -7062,19 +7111,36 @@
       if (hint && !hint.hidden) {
         $("projectDocumentationScroll").focus({ preventScroll: true });
         if (search) {
-          const block = Array.from(hint.children).find(node => node.textContent.toLowerCase().includes(search.toLowerCase()));
+          const block = Array.from(hint.querySelectorAll("p, pre")).find(node => node.textContent.toLowerCase().includes(search.toLowerCase()));
           if (!block) throw new Error("The requested text was not found in this panel.");
           block.scrollIntoView({ block: "nearest" });
         }
         return;
       }
       cm?.refresh();
-      cm?.focus();
+      if (index === 1) focusSpecification();
+      else cm?.focus();
       if (!search) return;
+      if (index === 1 && !cm) {
+        const source = $("projectInstructionEditor");
+        const offset = source.textContent.toLowerCase().indexOf(search.toLowerCase());
+        if (offset < 0) throw new Error("The requested text was not found in this panel.");
+        const range = document.createRange();
+        range.setStart(source.firstChild, offset);
+        range.setEnd(source.firstChild, offset + search.length);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        source.scrollTop += range.getBoundingClientRect().top - source.getBoundingClientRect().top - 32;
+        return;
+      }
       const offset = cm?.getValue().toLowerCase().indexOf(search.toLowerCase()) ?? -1;
       if (offset < 0) throw new Error("The requested text was not found in this panel.");
       const from = cm.posFromIndex(offset), to = cm.posFromIndex(offset + search.length);
-      cm.setSelection(from, to);
+      if (index === 1) {
+        specificationSearchMatch?.clear();
+        specificationSearchMatch = cm.markText(from, to, { className: "specification-search-match" });
+      } else cm.setSelection(from, to);
       cm.scrollIntoView({ from, to }, 32);
     }
     function selectOption(id, value) {
@@ -8834,7 +8900,7 @@
     bindUI();
     void renderBuiltInMiniProjectCards();
     if (projectAiAuthReturn) {
-      window.setTimeout(() => projectInstructionEditor?.focus(), 0);
+      window.setTimeout(focusSpecification, 0);
     }
     initEditor();
     initProjectChat();

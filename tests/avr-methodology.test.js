@@ -5,6 +5,37 @@ const { createMaterialIndex, sectionsOf, CONTENT_LIMIT } = require("../backend/a
 const { createDocumentationLookup, DOCUMENT_ROOTS } = require("../backend/avr-documentation-lookup");
 const doc = (id, text) => ({ id, path: id, title: id, text, kind: "reference", sha256: "a".repeat(64), revision: "pinned-commit" });
 
+test("indexed headings and YAML keys read exact source ranges, including continued sections", () => {
+  const md = doc("RTC.md", "# Controller\r\n~~~md\r\n## Operation\r\n~~~\r\n\r\n## Operation\r\n" + "Ж😀 Timing\n".repeat(1300) + "### Mode\nUse RTC.\n## Next\nOther facts.\n");
+  const yaml = doc("RTC.yaml", "other:\n  period: 1\ntopics:\n  period:\n    overflow: 16383\n  clock: 32768\n");
+  const locations = [
+    { documentId: yaml.id, kind: "yaml", selector: "topics.period" },
+    { documentId: md.id, kind: "markdown_heading", selector: "Operation" },
+  ];
+  const index = createMaterialIndex({ documents: [md, yaml], indexTopics: [{ id: "timer", title: "Timer", aliases: [], locations }] });
+  const topic = index.lookup({ operation: "read", documentId: "timer" });
+  assert.equal(topic.results.length, 1);
+  assert.equal(topic.results[0].documentId, md.id);
+  let page = topic, text = "";
+  for (;;) {
+    const [part] = page.results;
+    assert.ok(Buffer.byteLength(part.text) <= CONTENT_LIMIT);
+    assert.equal(Buffer.from(md.text).subarray(part.startByte, part.endByte).toString(), part.text);
+    text += part.text;
+    if (!page.nextSectionId) break;
+    page = index.lookup({ operation: "read", documentId: md.id, sectionId: page.nextSectionId });
+  }
+  assert.equal(text, md.text.slice(md.text.lastIndexOf("## Operation"), md.text.indexOf("## Next")));
+  const field = index.lookup({ operation: "read", documentId: yaml.id, sectionId: locations[0].selector }).results[0];
+  assert.equal(field.startLine, 4);
+  assert.match(field.text, /^period:\n    overflow: 16383\s*$/);
+  assert.equal(Buffer.from(yaml.text).subarray(field.startByte, field.endByte).toString(), field.text);
+
+  const repeated = createMaterialIndex({ documents: [doc(md.id, "# Operation\nFirst.\n# Operation\nSecond.")],
+    indexTopics: [{ id: "timer", title: "Timer", locations: [locations[1]], aliases: [] }] });
+  assert.equal(repeated.lookup({ operation: "read", documentId: "timer" }).ok, false);
+});
+
 test("repository text remains fully reachable with bounded UTF-8 chunks and source provenance", () => {
   const original = "# GPIO\n" + "Ж😀 synchronous ".repeat(5000) + "\nLast fact.\n";
   const document = doc("MCU_Knowledge_Base/AVR/GPIO.md", original);
