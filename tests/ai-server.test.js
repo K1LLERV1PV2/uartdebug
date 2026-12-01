@@ -1315,16 +1315,21 @@ test("does not release metered provider work when a later call is rejected", asy
   });
 });
 
-test("leaves an uncertain repair reservation unresolved instead of partially settling it", async (t) => {
+test("checkpoints a completed response and leaves the interrupted repair reservation unresolved", async (t) => {
   const accessContext = {
     mode: "google",
     reservationId: "reservation-uncertain-repair",
   };
   let releaseOutcome = null;
   let recordCalls = 0;
+  let savedMetering;
   const accessService = {
     async authorizeAiRequest() {
       return accessContext;
+    },
+    async checkpointAiUsage(context, value) {
+      assert.equal(context, accessContext);
+      savedMetering = value;
     },
     async recordAiUsage() {
       recordCalls += 1;
@@ -1371,6 +1376,7 @@ test("leaves an uncertain repair reservation unresolved instead of partially set
           },
         },
       });
+      await context.checkpointUsage(error._metering);
       throw error;
     },
   };
@@ -1389,6 +1395,7 @@ test("leaves an uncertain repair reservation unresolved instead of partially set
     body: JSON.stringify({ prompt: "Repair it" }),
   });
   assert.equal(response.status, 502);
+  assert.equal(savedMetering.responseId, "resp_initial_before_repair");
   assert.equal(recordCalls, 0);
   assert.deepEqual(releaseOutcome, {
     providerCalled: true,

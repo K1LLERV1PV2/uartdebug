@@ -8,11 +8,9 @@ const { OAuth2Client } = require("google-auth-library");
 const { normalizeCanvas } = require("./avr-canvas-contract");
 const { validateStoredConversation } = require("./avr-conversation-contract");
 const { V3_CONTRACT, normalizeReferenceFiles } = require("./avr-project-format");
-const { MAX_PROVIDER_RESPONSES } = require("./avr-ai-limits");
+const { MAX_PROVIDER_RESPONSES, MAX_PROVIDER_TIMEOUT_MS, providerStreamDeadlineMs } = require("./avr-ai-limits");
 
-const COMPLETED_PROVIDER_USAGE = Symbol("completedProviderUsage");
-
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 const DEVICE_COOKIE = "__Host-ud_device";
 const SESSION_COOKIE = "__Host-ud_session";
 const INSTALLATION_SECRET_HEADER = "x-uartdebug-installation";
@@ -35,6 +33,7 @@ const OAUTH_TRANSACTION_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const DEVICE_COOKIE_TTL_SECONDS = 400 * 24 * 60 * 60;
 const RESERVATION_TTL_MS = 5 * 60 * 1000;
+const PROVIDER_SETTLEMENT_GRACE_MS = 30_000;
 
 // Historical ledger entries retain the rates under which they were settled.
 const LEGACY_MODEL_PRICES = Object.freeze({
@@ -1358,14 +1357,13 @@ class AiAccessService {
     const completed = completedMetering === undefined
       ? null
       : normalizeCompletedProviderMetering(completedMetering);
-    let completedPrefix;
     let result;
     this._transaction(() => {
       const inflight = this.database
         .prepare(
           `SELECT request_id, device_id, source_device_id, account_hash,
                   state, reserved_nano_usd, reservation_model,
-                  reservation_input_tokens, reservation_max_output_tokens
+                  reservation_input_tokens, reservation_max_output_tokens, extended_receipt_count
              FROM inflight_requests
             WHERE reservation_id = ?`
         )
@@ -1417,18 +1415,8 @@ class AiAccessService {
             "Completed provider usage uses a different AI model."
           );
         }
-        const segments = completed.segments || [{
-          provider: completed.provider,
-          responseId: completed.providerResponseId,
-          model: completed.model,
-          usage: completed.usage,
-        }];
-        completedPrefix = segments.map((segment) => JSON.stringify(segment));
-        const previousPrefix = context[COMPLETED_PROVIDER_USAGE] || [];
-        if (
-          completedPrefix.length <= previousPrefix.length ||
-          previousPrefix.some((entry, index) => entry !== completedPrefix[index])
-        ) {
+        const segments = usageSegments(completed);
+        if (segments.length <= inflight.extended_receipt_count) {
           throw new AiAccessError(
             409,
             "completed_usage_checkpoint_conflict",
@@ -1452,6 +1440,7 @@ class AiAccessService {
         retainedNanoUsd = calculated.costNanoUsd;
         previousInputTokens = completed.usage.inputTokens;
         previousMaxOutputTokens = completed.usage.outputTokens;
+        this._writeUsageReceipts(inflight.request_id, inflight.account_hash, segments, price);
       }
 
       const cumulativeInputTokens = addUsageCounts(
@@ -1540,7 +1529,7 @@ class AiAccessService {
           `UPDATE inflight_requests
               SET reserved_nano_usd = ?, reservation_tier = ?,
                   reservation_input_tokens = ?,
-                  reservation_max_output_tokens = ?
+                  reservation_max_output_tokens = ?, extended_receipt_count = ?, provider_step_started = 0
             WHERE reservation_id = ? AND state = 'provider_started'`
         )
         .run(
@@ -1548,6 +1537,7 @@ class AiAccessService {
           tier,
           cumulativeInputTokens,
           cumulativeMaxOutputTokens,
+          completed ? (completed.segments?.length || 1) : inflight.extended_receipt_count,
           context.reservationId
         );
       if (Number(updated.changes) !== 1) {
@@ -1578,13 +1568,10 @@ class AiAccessService {
 
     context.reservedNanoUsd = result.reservedNanoUsd;
     context.maxOutputTokens = result.cumulativeMaxOutputTokens;
-    if (completedPrefix) {
-      context[COMPLETED_PROVIDER_USAGE] = Object.freeze(completedPrefix);
-    }
     return result;
   }
 
-  async markAiProviderStarted(context) {
+  async markAiProviderStarted(context, {timeoutMs, streaming = true} = {}) {
     if (!context || context.mode === "public") return false;
     if (!context.reservationId) {
       throw new AiAccessError(
@@ -1593,25 +1580,27 @@ class AiAccessService {
         "The AI access context is invalid."
       );
     }
-    let started = false;
+    if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_PROVIDER_TIMEOUT_MS)) {
+      throw new AiAccessError(500, "invalid_provider_timeout", "The provider deadline is invalid.");
+    }
+    const leaseMs = timeoutMs === undefined ? this.reservationTtlMs : Math.max(this.reservationTtlMs,
+      (streaming ? providerStreamDeadlineMs(timeoutMs) : timeoutMs) + PROVIDER_SETTLEMENT_GRACE_MS);
     this._transaction(() => {
       const inflight = this.database
         .prepare(
-          "SELECT state FROM inflight_requests WHERE reservation_id = ?"
+          "SELECT state, device_id, source_device_id, account_hash, provider_step_started FROM inflight_requests WHERE reservation_id = ?"
         )
         .get(context.reservationId);
-      if (!inflight) {
+      if (!inflight || inflight.device_id !== context.deviceId || inflight.account_hash !== context.accountHash ||
+          (context.sourceDeviceId && inflight.source_device_id !== context.sourceDeviceId)) {
         throw new AiAccessError(
           409,
           "access_reservation_missing",
           "The AI access reservation is missing or no longer valid."
         );
       }
-      if (inflight.state === "provider_started") {
-        started = true;
-        return;
-      }
-      if (inflight.state !== "reserved") {
+      if (inflight.state === "provider_started" && inflight.provider_step_started) return;
+      if (!["reserved", "provider_started"].includes(inflight.state)) {
         throw new AiAccessError(
           409,
           "budget_not_reserved",
@@ -1621,14 +1610,79 @@ class AiAccessService {
       this.database
         .prepare(
           `UPDATE inflight_requests
-              SET state = 'provider_started'
-            WHERE reservation_id = ? AND state = 'reserved'`
+              SET state = 'provider_started', provider_step_started = 1, expires_at = max(expires_at, ?)
+            WHERE reservation_id = ?`
         )
-        .run(context.reservationId);
-      started = true;
+        .run(this._now() + leaseMs, context.reservationId);
     });
     context.providerStarted = true;
-    return started;
+    context.providerLeaseMs = leaseMs;
+    return true;
+  }
+
+  // This journal records provider measurements. Only recordAiUsage debits a
+  // budget. An interrupted stream has no receipt for its unfinished response.
+  async checkpointAiUsage(context, metering) {
+    if (!context || context.mode === "public") return;
+    const completed = normalizeCompletedProviderMetering(metering);
+    this._transaction(() => {
+      const row = this.database.prepare(
+        `SELECT request_id, account_hash, device_id, source_device_id, state, reservation_model
+           FROM inflight_requests WHERE reservation_id = ?`
+      ).get(context.reservationId);
+      if (!row || row.device_id !== context.deviceId || row.account_hash !== context.accountHash ||
+          (context.sourceDeviceId && row.source_device_id !== context.sourceDeviceId)) {
+        throw new AiAccessError(409, "access_reservation_missing", "The AI access reservation is missing or no longer valid.");
+      }
+      if (!["provider_started", "needs_reconciliation"].includes(row.state) || row.reservation_model !== completed.model) {
+        throw new AiAccessError(409, "usage_checkpoint_state_conflict", "The provider receipt does not match the active request.");
+      }
+      const price = readCatalogPrice(this.database, completed.model, this.priceCatalogVersion);
+      const added = this._writeUsageReceipts(row.request_id, row.account_hash, usageSegments(completed), price);
+      if (added && row.state === "provider_started") {
+        this.database.prepare("UPDATE inflight_requests SET expires_at = max(expires_at, ?) WHERE reservation_id = ?")
+          .run(this._now() + (context.providerLeaseMs || this.reservationTtlMs), context.reservationId);
+      }
+    });
+  }
+
+  _hasUsageReceipts(requestId, accountHash) {
+    return !!this.database.prepare(
+      "SELECT 1 FROM provider_usage_receipts WHERE request_id = ? AND account_hash = ? LIMIT 1"
+    ).get(requestId, accountHash);
+  }
+
+  _writeUsageReceipts(requestId, accountHash, segments, price) {
+    const previous = this.database.prepare(
+      "SELECT * FROM provider_usage_receipts WHERE request_id = ? AND account_hash = ? ORDER BY step"
+    ).all(requestId, accountHash);
+    const conflict = () => new AiAccessError(409, "completed_usage_checkpoint_conflict",
+      "The provider receipts do not match the confirmed response history.");
+    if (segments.length < previous.length) throw conflict();
+    const insert = this.database.prepare(
+      `INSERT INTO provider_usage_receipts
+        (request_id, account_hash, step, provider, response_id, model, usage_json, price_catalog_version, cost_nano_usd, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(provider, response_id) DO NOTHING`
+    );
+    for (const [index, segment] of segments.entries()) {
+      const usage = JSON.stringify(segment.usage);
+      const saved = previous[index];
+      if (saved) {
+        if (saved.step !== index + 1 || saved.provider !== segment.provider || saved.response_id !== segment.responseId ||
+            saved.model !== segment.model || saved.usage_json !== usage || saved.price_catalog_version !== this.priceCatalogVersion) {
+          throw conflict();
+        }
+        continue;
+      }
+      const settled = this.database.prepare(
+        "SELECT request_id, account_hash FROM usage_ledger WHERE provider = ? AND provider_response_id = ?"
+      ).get(segment.provider, segment.responseId);
+      if (settled && (settled.request_id !== requestId || settled.account_hash !== accountHash)) throw conflict();
+      const cost = calculateUsageCostNanoUsd(segment.usage, price).costNanoUsd;
+      if (!insert.run(requestId, accountHash, index + 1, segment.provider, segment.responseId, segment.model, usage,
+        this.priceCatalogVersion, cost, this._now()).changes) throw conflict();
+    }
+    return segments.length > previous.length;
   }
 
   async recordAiUsage(
@@ -1751,11 +1805,25 @@ class AiAccessService {
             "The AI usage request identifier is already in use."
           );
         }
+        // The legacy aggregate identity hashes response IDs, not their individual
+        // usage. A retry must agree with every detailed receipt we have.
+        if (this._hasUsageReceipts(existing.request_id, existing.account_hash)) {
+          this._writeUsageReceipts(existing.request_id, existing.account_hash, usageSegments(composite), price);
+        }
         const duplicateReservation = this.database
           .prepare(
-            `SELECT state FROM inflight_requests WHERE reservation_id = ?`
+            `SELECT state, request_id, device_id, source_device_id, account_hash FROM inflight_requests WHERE reservation_id = ?`
           )
           .get(context.reservationId);
+        if (duplicateReservation && (duplicateReservation.device_id !== context.deviceId ||
+            duplicateReservation.account_hash !== context.accountHash ||
+            (context.sourceDeviceId && duplicateReservation.source_device_id !== context.sourceDeviceId))) {
+          throw new AiAccessError(409, "usage_request_conflict", "The duplicate receipt belongs to a different reservation.");
+        }
+        if (duplicateReservation && duplicateReservation.request_id !== existing.request_id &&
+            this._hasUsageReceipts(duplicateReservation.request_id, context.accountHash)) {
+          throw new AiAccessError(409, "usage_request_conflict", "This reservation already has its own provider receipts.");
+        }
         if (
           duplicateReservation &&
           duplicateReservation.state !== "needs_reconciliation"
@@ -1878,6 +1946,11 @@ class AiAccessService {
           );
         }
       }
+      if (inflight.request_id !== normalizedRequestId) {
+        this.database.prepare("UPDATE provider_usage_receipts SET request_id = ? WHERE request_id = ? AND account_hash = ?")
+          .run(normalizedRequestId, inflight.request_id, inflight.account_hash);
+      }
+      this._writeUsageReceipts(normalizedRequestId, inflight.account_hash, usageSegments(composite), price);
       const reservedNanoUsd = Number(inflight.reserved_nano_usd);
       const actualTierIsAuthorized =
         calculated.tier === inflight.reservation_tier ||
@@ -2069,13 +2142,14 @@ class AiAccessService {
     this._transaction(() => {
       const inflight = this.database
         .prepare(
-          "SELECT state FROM inflight_requests WHERE reservation_id = ?"
+          "SELECT state, request_id, account_hash FROM inflight_requests WHERE reservation_id = ?"
         )
         .get(context.reservationId);
       if (!inflight) return;
       if (
         outcome.providerRejected === true &&
-        ["reserved", "provider_started"].includes(inflight.state)
+        ["reserved", "provider_started"].includes(inflight.state) &&
+        !this._hasUsageReceipts(inflight.request_id, inflight.account_hash)
       ) {
         const deleted = this.database
           .prepare("DELETE FROM inflight_requests WHERE reservation_id = ?")
@@ -3213,6 +3287,50 @@ function migrateDatabase(database) {
       // Retain legacy rows unchanged for browser migration and recovery.
       database.exec("PRAGMA user_version = 6;");
     }
+    if (version < 7) {
+      database.exec(`
+        ALTER TABLE inflight_requests ADD COLUMN extended_receipt_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE inflight_requests ADD COLUMN provider_step_started INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE provider_usage_receipts (
+          request_id TEXT NOT NULL,
+          account_hash TEXT NOT NULL,
+          step INTEGER NOT NULL CHECK (step > 0),
+          provider TEXT NOT NULL,
+          response_id TEXT NOT NULL,
+          model TEXT NOT NULL,
+          usage_json TEXT NOT NULL CHECK (json_valid(usage_json)),
+          price_catalog_version TEXT NOT NULL,
+          cost_nano_usd INTEGER NOT NULL CHECK (cost_nano_usd >= 0),
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (request_id, account_hash, step),
+          UNIQUE (provider, response_id)
+        ) WITHOUT ROWID, STRICT;
+
+        -- Settled totals include these same receipts. Select one source per
+        -- request. Historical unresolved requests have NULL measured usage.
+        CREATE VIEW ai_request_usage AS
+          SELECT l.request_id, l.account_hash, l.model, 'settled' AS state, l.created_at,
+                 l.input_tokens, l.cached_input_tokens, l.cache_write_tokens,
+                 l.output_tokens, l.reasoning_tokens, l.total_tokens,
+                 l.cost_nano_usd AS confirmed_cost_nano_usd, coalesce(i.reserved_nano_usd, 0) AS remaining_hold_nano_usd,
+                 i.state AS reservation_state,
+                 (SELECT nullif(count(*),0) FROM provider_usage_receipts r
+                   WHERE r.request_id = l.request_id AND r.account_hash = l.account_hash) AS receipt_count
+            FROM usage_ledger l LEFT JOIN inflight_requests i
+              ON i.request_id = l.request_id AND i.account_hash = l.account_hash
+          UNION ALL
+          SELECT i.request_id, i.account_hash, i.reservation_model, i.state, i.created_at,
+                 sum(json_extract(r.usage_json,'$.inputTokens')), sum(json_extract(r.usage_json,'$.cachedInputTokens')),
+                 sum(json_extract(r.usage_json,'$.cacheWriteTokens')), sum(json_extract(r.usage_json,'$.outputTokens')),
+                 sum(json_extract(r.usage_json,'$.reasoningTokens')), sum(json_extract(r.usage_json,'$.totalTokens')),
+                 sum(r.cost_nano_usd), max(0, i.reserved_nano_usd - coalesce(sum(r.cost_nano_usd),0)), i.state, count(r.step)
+            FROM inflight_requests i LEFT JOIN provider_usage_receipts r ON r.request_id = i.request_id AND r.account_hash = i.account_hash
+           WHERE i.state IN ('provider_started', 'needs_reconciliation')
+             AND NOT EXISTS (SELECT 1 FROM usage_ledger l WHERE l.request_id = i.request_id AND l.account_hash = i.account_hash)
+           GROUP BY i.request_id;
+        PRAGMA user_version = 7;
+      `);
+    }
     database.exec("COMMIT");
   } catch (error) {
     try {
@@ -3331,6 +3449,13 @@ function normalizeCompletedProviderMetering(metering) {
     );
   }
   return composite;
+}
+
+function usageSegments(completed) {
+  return completed.segments || [{
+    provider: completed.provider, responseId: completed.providerResponseId,
+    model: completed.model, usage: completed.usage,
+  }];
 }
 
 function normalizeCompositeProviderUsage(responses, fallback) {

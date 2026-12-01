@@ -3,7 +3,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { MAX_COMPILE_REPAIR_ATTEMPTS } = require("./avr-ai-limits");
+const { MAX_COMPILE_REPAIR_ATTEMPTS, MAX_PROVIDER_TIMEOUT_MS, providerStreamDeadlineMs } = require("./avr-ai-limits");
 const {
   AVR_COMPILE_FAILURE_STAGES,
   AVR_COMPILE_HEALTH_SERVICE,
@@ -97,7 +97,7 @@ function getRuntimeConfig(environment = process.env) {
     timeoutMs: readInteger(
       environment.OPENAI_TIMEOUT_MS,
       5000,
-      300000,
+      MAX_PROVIDER_TIMEOUT_MS,
       DEFAULT_TIMEOUT_MS,
     ),
     maxOutputTokens,
@@ -140,7 +140,7 @@ async function fetchJsonWithTimeout(fetchImpl, url, options, timeoutMs, readStre
   const controller = new AbortController();
   const abort = () => controller.abort();
   let timeout = setTimeout(abort, timeoutMs);
-  const streamDeadline = readStream ? setTimeout(abort, Math.min(600000, timeoutMs * 4)) : null;
+  const streamDeadline = readStream ? setTimeout(abort, providerStreamDeadlineMs(timeoutMs)) : null;
   try {
     const response = await fetchImpl(url, { ...options, signal: controller.signal });
     if (readStream && response.ok && String(response.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase() === "text/event-stream") {

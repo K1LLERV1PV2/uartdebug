@@ -615,6 +615,10 @@ function createAiHttpServer(options = {}) {
             typeof accessService.reserveAiBudget === "function"
               ? (quote) => accessService.reserveAiBudget(accessContext, quote)
               : undefined,
+          checkpointUsage:
+            accessContext?.mode === "google" && typeof accessService.checkpointAiUsage === "function"
+              ? (metering) => accessService.checkpointAiUsage(accessContext, metering)
+              : undefined,
           extendBudget:
             accessContext?.mode === "google" &&
             typeof accessService.extendAiBudgetReservation === "function"
@@ -624,12 +628,12 @@ function createAiHttpServer(options = {}) {
                     quote
                   )
               : undefined,
-          async markProviderCalled() {
+          async markProviderCalled(deadline) {
             if (
               accessContext?.mode === "google" &&
               typeof accessService.markAiProviderStarted === "function"
             ) {
-              await accessService.markAiProviderStarted(accessContext);
+              await accessService.markAiProviderStarted(accessContext, deadline);
             }
             providerCalled = true;
           },
