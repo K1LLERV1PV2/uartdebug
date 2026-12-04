@@ -55,11 +55,27 @@
     encode(annotations, text);
     const result = [...annotations.map(normalize).map(item => {
       const label = item.source.label.replace(/[\\`*_{}[\]<>]/g, "\\$&");
-      return `> **Source: ${label}**\n>\n` + item.quote.split("\n").map(line => `> ${line}`).join("\n") +
+      const fence = "`".repeat(Math.max(2, ...(item.quote.match(/`+/g) || []).map(run => run.length)) + 1);
+      const language = item.source.kind === "code" ? "c" : "text";
+      return `> **Source: ${label}**\n>\n> ${fence}${language}\n` +
+        item.quote.split("\n").map(line => `> ${line}`).join("\n") + `\n> ${fence}` +
         (item.comment.trim() ? `\n\n${item.comment}` : "");
     }), clean(text)].filter(Boolean).join("\n\n");
     if (bytes(result) > LIMITS.draft) throw new RangeError("The quoted message is too long. Shorten a quote or your message.");
     return result;
+  }
+
+  function decorateMessage(container) {
+    for (const quote of container.querySelectorAll("blockquote")) {
+      for (const snapshot of quote.querySelectorAll("pre")) {
+        const heading = snapshot.previousElementSibling;
+        if (heading?.tagName !== "P" || !heading.firstElementChild?.matches("strong") ||
+            !heading.firstElementChild.textContent.startsWith("Source: ")) continue;
+        snapshot.classList.add("ui-annotation-snapshot", "ui-scroll-region");
+        snapshot.tabIndex = 0;
+        snapshot.setAttribute("aria-label", "Quoted source text");
+      }
+    }
   }
 
   function createComposer({ form, input, onChange, onOpen }) {
@@ -170,19 +186,21 @@
         const element = descriptor.element;
         if (!element?.isConnected || !element.getClientRects().length) continue;
         let quote = "", rect = null, positions = {};
-        if (selection?.rangeCount && !selection.isCollapsed) {
-          const range = selection.getRangeAt(0);
-          if (element.contains(range.startContainer) && element.contains(range.endContainer) && !excluded(range.startContainer.parentElement)) {
-            quote = selection.toString(); rect = range.getBoundingClientRect();
-          }
-        }
-        if (!quote && descriptor.editor && element.contains(lastTarget) && descriptor.editor.somethingSelected()) {
-          const cm = descriptor.editor;
+        const cm = descriptor.editor;
+        // Contenteditable uses NBSP in its display DOM. A focused editor's
+        // logical selection preserves the actual file's spaces and Markdown.
+        if (cm?.hasFocus() && element.contains(lastTarget) && cm.somethingSelected()) {
           quote = cm.getSelection();
           const from = cm.getCursor("from"), to = cm.getCursor("to");
           positions = { fromLine: from.line + 1, toLine: to.line + 1 };
           const coords = cm.cursorCoords(to, "window");
           rect = { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom };
+        }
+        if (!quote && selection?.rangeCount && !selection.isCollapsed) {
+          const range = selection.getRangeAt(0);
+          if (element.contains(range.startContainer) && element.contains(range.endContainer) && !excluded(range.startContainer.parentElement)) {
+            quote = selection.toString(); rect = range.getBoundingClientRect();
+          }
         }
         if (!quote.trim() || !rect || rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) continue;
         const source = { ...descriptor.source(), ...positions };
@@ -275,5 +293,5 @@
       return null;
     }
   }
-  return Object.freeze({ LIMITS, normalize, encode, decode, message, createComposer, createSelection, transfer, consume });
+  return Object.freeze({ LIMITS, normalize, encode, decode, message, decorateMessage, createComposer, createSelection, transfer, consume });
 });

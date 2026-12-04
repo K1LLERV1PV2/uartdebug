@@ -18,11 +18,20 @@ test("annotation drafts round-trip arbitrary multiline quotes and comments witho
 test("model messages contain readable snapshots and comments but no draft envelope or duplicate encoded metadata", () => {
   const item = reference();
   const message = api.message([item], "Explain this.");
-  assert.ok(message.includes("> **Source: Code · Blink.c**\n>\n> > **Annotation: example**"));
+  assert.ok(message.includes("> **Source: Code · Blink.c**\n>\n> ````c\n> > **Annotation: example**"));
   assert.ok(message.includes("Вопрос\n\n> текст\nComment: unchanged\n\nExplain this."));
   assert.ok(!message.includes("uartdebug-draft"));
   assert.ok(!message.includes('"annotations"'));
   assert.equal(message.split("const char").length, 2);
+});
+
+test("literal snapshot fences exceed embedded backticks and preserve source newlines and indentation", () => {
+  const quote = "# Heading\n**literal**\n<svg><text>literal</text></svg>\n````md\n  a > b\n````";
+  const output = api.message([{ source: { kind: "description", label: "Description" }, quote, comment: "Keep it literal." }], "");
+  assert.ok(output.includes("> `````text\n> # Heading\n> **literal**\n> <svg>"));
+  assert.ok(output.includes("> ````md\n>   a > b\n> ````\n> `````\n\nKeep it literal."));
+  const source = "int main(void) {\n  *ptr = 1;\n  return 0;\n}";
+  assert.ok(api.message([{ source: { kind: "code", label: "Code" }, quote: source }], "").includes("> ```c\n> int main(void) {\n>   *ptr = 1;\n>   return 0;\n> }\n> ```"));
 });
 
 test("annotation count and byte limits reject additions instead of clipping message or JSON", () => {

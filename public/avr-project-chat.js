@@ -830,7 +830,10 @@
           const markdown = window.UartDebugMarkdown;
           if ((message.role === "assistant" && (message.status === "complete" || message.work && message.content) ||
               message.role === "user" && message.content.startsWith("> **Source: ")) && markdown?.renderInto) {
-            try { markdown.renderInto(row.content, message.content, { allowImages: false, sourceId: `chat-${message.id}` }); }
+            try {
+              markdown.renderInto(row.content, message.content, { allowImages: false, sourceId: `chat-${message.id}` });
+              if (message.role === "user") window.UartDebugAnnotations?.decorateMessage(row.content);
+            }
             catch { row.content.textContent = message.content; row.content.style.whiteSpace = "pre-wrap"; }
           } else {
             row.content.textContent = message.content || (message.role === "assistant" && message.status === "error"

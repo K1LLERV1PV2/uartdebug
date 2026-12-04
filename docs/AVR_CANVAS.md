@@ -29,7 +29,9 @@ format or synchronization path is introduced. Chat history decodes a readable
 preview. On submission the envelope is converted into ordinary source-labelled
 Markdown quotations and comments. Neither its JSON nor duplicate metadata enters
 model context. The exact quote remains saved in the user message even if a file
-later changes. Existing retry, editing, branching and export operate on this
+later changes. Source snapshots use literal fenced blocks so indentation, line
+breaks, Markdown markers and SVG source remain text after sending. A fence is
+longer than any backtick sequence inside its snapshot. Existing retry, editing, branching and export operate on this
 ordinary message content.
 
 Limits are eight quotes, 4 KiB per snapshot, 2 KiB per comment, 10 KiB of combined

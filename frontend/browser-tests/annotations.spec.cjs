@@ -94,9 +94,11 @@ test("code and Description share annotation cards, support keyboard add and keep
   await add(page);
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page).first().locator(".ui-annotation-source")).toContainText("lines 1–1");
+  expect(await page.locator("#editorHost .CodeMirror").evaluate(element => element.CodeMirror.somethingSelected())).toBe(true);
   await codeSelect(page, "#projectDocumentationPane .CodeMirror", { line: 0, ch: 0 }, { line: 0, ch: 16 });
   await page.keyboard.press("Control+Shift+Enter");
   await expect(cards(page)).toHaveCount(2);
+  await expect(cards(page).nth(1).locator("blockquote")).toHaveText("# Motion example");
   await page.locator("#projectChatInput").fill("Compare these two fragments.");
   await page.locator("#projectChatNewBtn").click();
   await expect(cards(page)).toHaveCount(0);
@@ -191,4 +193,38 @@ test("a response fragment can be discussed without sending until the user submit
   expect(received[1].message).toContain("Which files specifically?");
   expect(received[1].message).toContain("> Use the current project files");
   await page.screenshot({ path: info.outputPath("annotation-response-followup.png") });
+});
+
+test("sent code and Markdown snapshots retain literal newlines, indentation, markup and embedded fences", async ({ page }, info) => {
+  const received = [];
+  await page.route("**/api/avr/ai/chat", async route => {
+    const input = route.request().postDataJSON(); received.push(input);
+    await route.fulfill({ json: { ok: true, kind: "chat", stage: "chat", baseRevision: input.canvas.revision, message: "The quoted sources have been kept." } });
+  });
+  await open(page);
+  const code = "int main(void) {\n  *ptr = 1;\n  return 0;\n}";
+  const markdown = "# Heading\n**literal**\n<svg><text>literal</text></svg>\n```md\n  a > b\n```";
+  for (const [selector, text] of [["#editorHost .CodeMirror", code], ["#projectDocumentationPane .CodeMirror", markdown]]) {
+    await page.locator(selector).evaluate((element, text) => {
+      const cm = element.CodeMirror; cm.setValue(text); cm.focus();
+      cm.setSelection({ line: 0, ch: 0 }, cm.posFromIndex(text.length));
+      element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    }, text);
+    await add(page);
+  }
+  await expect(cards(page)).toHaveCount(2);
+  await page.locator("#projectChatInput").fill("Keep these sources literal.");
+  await page.locator("#projectChatSendBtn").click();
+  const content = page.locator('.project-chat-message[data-role="user"] .project-chat-message-content');
+  const snapshots = content.locator(".ui-annotation-snapshot");
+  await expect(snapshots).toHaveCount(2);
+  expect(await snapshots.nth(0).textContent()).toBe(code);
+  expect(await snapshots.nth(1).textContent()).toBe(markdown);
+  await expect(snapshots.nth(0).locator("code")).toHaveCSS("white-space", "pre-wrap");
+  await expect(snapshots.nth(1).locator("code")).toHaveCSS("font-family", await content.evaluate(element => getComputedStyle(element).fontFamily));
+  await expect(content.locator("h1, svg, .project-chat-code-header")).toHaveCount(0);
+  expect(received).toHaveLength(1);
+  expect(received[0].message).toContain(">   *ptr = 1;\n>   return 0;");
+  expect(received[0].message).toContain("> ````text\n> # Heading");
+  await page.screenshot({ path: info.outputPath("annotation-literal-after.png") });
 });

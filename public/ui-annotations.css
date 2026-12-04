@@ -58,3 +58,16 @@
   resize: vertical;
 }
 .ui-annotation-status { margin: 0 var(--project-chat-composer-inset, 10px) 8px; color: var(--ui-warning-text); font-size: 12px; line-height: 1.4; }
+.project-chat-message-content .ui-annotation-snapshot {
+  max-height: 180px;
+  margin: 8px 0 12px;
+  padding: 0;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ui-text);
+  font: inherit;
+}
+.project-chat-message-content .ui-annotation-snapshot code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-chat-message-content .ui-annotation-snapshot code.language-text { font: inherit; }
