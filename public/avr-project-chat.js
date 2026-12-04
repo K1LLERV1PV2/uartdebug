@@ -366,6 +366,15 @@
     let historyOpen = false, historySignature = "", renamingId = null, renameValue = "";
     let externalBusy = false, composing = false, followingLatest = true, destroyed = false;
     let saveTimer = null, layoutFrame = null, sequence = 0, workTimer = null, workSaveTimer = null;
+    const annotations = window.UartDebugAnnotations?.createComposer({
+      form, input, onChange: handleInput, onOpen: item => options.openAnnotation?.(item),
+    });
+    const draftValue = () => annotations?.value() ?? input.value;
+    const composerMessage = () => annotations?.message() ?? input.value;
+    function loadDraft(value) {
+      if (annotations) annotations.load(value);
+      else input.value = value;
+    }
     const messageTools = window.UartDebugChatMessageTools?.create({
       root: thread, getMessage: id => conversation.messages.find(item => item.id === id), getScope: () => scopeStamp(scope),
       notify: options.notify, onEdit: editAndResend, onBranch: branchFromMessage,
@@ -442,7 +451,7 @@
     }
 
     function renderControls() {
-      send.disabled = !active && (externalBusy || !input.value.trim());
+      send.disabled = !active && (externalBusy || !input.value.trim() && !annotations?.count);
       send.setAttribute("aria-label", active ? "Stop response" : "Send message");
       send.title = active ? "Stop response" : "Send message";
       const sendIcon = send.querySelector(".chat-send-icon"), stopIcon = send.querySelector(".chat-stop-icon");
@@ -524,7 +533,9 @@
           const name = document.createElement("span"); name.className = "project-chat-history-title ui-list-item-title"; name.textContent = item.title;
           const preview = document.createElement("span"); preview.className = "project-chat-history-preview";
           const latest = activeMessages(item).reverse().find(message => message.status !== "pending" && message.content.trim());
-          const text = cleanText(latest?.content || item.draft || "No messages yet").replace(/\s+/g, " ");
+          const draft = window.UartDebugAnnotations?.decode(item.draft);
+          const draftPreview = draft ? draft.text.trim() || draft.annotations[0]?.comment || draft.annotations[0]?.quote : item.draft;
+          const text = cleanText(latest?.content || draftPreview || "No messages yet").replace(/\s+/g, " ");
           preview.textContent = text.slice(0, 130);
           open.append(name, preview);
           if (updated > 0) {
@@ -817,8 +828,12 @@
           row.content.replaceChildren();
           row.content.style.whiteSpace = "";
           const markdown = window.UartDebugMarkdown;
-          if (message.role === "assistant" && (message.status === "complete" || message.work && message.content) && markdown?.renderInto) {
-            try { markdown.renderInto(row.content, message.content, { allowImages: false, sourceId: `chat-${message.id}` }); }
+          if ((message.role === "assistant" && (message.status === "complete" || message.work && message.content) ||
+              message.role === "user" && message.content.startsWith("> **Source: ")) && markdown?.renderInto) {
+            try {
+              markdown.renderInto(row.content, message.content, { allowImages: false, sourceId: `chat-${message.id}` });
+              if (message.role === "user") window.UartDebugAnnotations?.decorateMessage(row.content);
+            }
             catch { row.content.textContent = message.content; row.content.style.whiteSpace = "pre-wrap"; }
           } else {
             row.content.textContent = message.content || (message.role === "assistant" && message.status === "error"
@@ -896,7 +911,7 @@
       scope = nextScope;
       collection = normalize(context.conversation);
       conversation = activeThread(collection);
-      input.value = conversation.draft;
+      loadDraft(conversation.draft);
       autosize();
       followingLatest = true;
       renderThread(true);
@@ -916,7 +931,9 @@
       const reusedUser = retried && conversation.messages.find(item => item.id === retried.parentId && item.role === "user");
       if (editId && !edited || retryId && !reusedUser) return false;
       if (reusedUser) requestSource = reusedUser.requestSource || "message";
-      const message = cleanText(reusedUser ? reusedUser.content : optionalMessage === undefined ? input.value : optionalMessage);
+      let message;
+      try { message = cleanText(reusedUser ? reusedUser.content : optionalMessage === undefined ? composerMessage() : optionalMessage); }
+      catch (error) { annotations?.report(error); return false; }
       if (!message.trim()) return false;
       if (bytes(message) > LIMITS.draftBytes) { notice("warning", "A message can contain at most 16 KiB of text."); return false; }
       if (!flush()) return false;
@@ -929,8 +946,8 @@
       do { id = `chat-${createdAt}-${++sequence}`; }
       while (conversation.messages.some(item => item.id === id || item.id === `${id}-assistant`));
       const run = { scope: { ...scope }, assistantId: replacingFailed ? retried.id : `${id}-assistant`, controller: new AbortController(), progress: "Sending request", cancelled: false };
-      const retainedDraft = reusedUser || optionalMessage !== undefined && cleanText(input.value) !== message
-        ? bounded(input.value, LIMITS.draftBytes) : "";
+      const retainedDraft = reusedUser || optionalMessage !== undefined && cleanText(composerMessage()) !== message
+        ? draftValue() : "";
       const user = reusedUser || { id, parentId, role: "user", content: message, createdAt, status: "complete", requestSource };
       const assistant = { id: run.assistantId, parentId: user.id, role: "assistant", content: "", createdAt, status: "pending",
         work: { startedAt: createdAt, finishedAt: null, events: [{ id: "request", text: "Sending request", at: createdAt, status: "active" }] } };
@@ -942,13 +959,13 @@
       }
       const candidate = normalizeThread({ ...conversation,
         title: conversation.titleMode === "manual" || conversation.messages.some(item => item.role === "user")
-          ? conversation.title : bounded(shortTitle(message), LIMITS.titleBytes),
+          ? conversation.title : bounded(shortTitle(optionalMessage === undefined && annotations?.count ? annotations.summary : message), LIMITS.titleBytes),
         draft: retainedDraft, activeLeafId: assistant.id, messages });
       const candidateCollection = { ...collection, threads: collection.threads.map(item => item.id === candidate.id ? candidate : item) };
       if (!persist(run.scope, candidateCollection)) return false;
       setConversation(candidate);
       active = run;
-      input.value = retainedDraft;
+      loadDraft(retainedDraft);
       autosize();
       followingLatest = true;
       busyChanged(true);
@@ -1090,18 +1107,32 @@
 
     function handleInput() {
       if (composing) { autosize(); return; }
-      const value = bounded(input.value, LIMITS.draftBytes);
-      if (value !== input.value) {
-        input.value = value;
-        notice("warning", "A message can contain at most 16 KiB of text.");
+      let value;
+      try {
+        value = annotations ? draftValue() : bounded(input.value, LIMITS.draftBytes);
+        composerMessage();
+      } catch (error) {
+        input.value = window.UartDebugAnnotations.decode(conversation.draft).text;
+        annotations.report(error);
+        autosize();
+        return false;
       }
+      if (!annotations && value !== input.value) input.value = value;
       const previousLength = conversation.messages.length;
-      setConversation({ ...conversation, draft: value });
+      try { setConversation({ ...conversation, draft: value }); }
+      catch (error) {
+        input.value = annotations ? window.UartDebugAnnotations.decode(conversation.draft).text : conversation.draft;
+        if (annotations) annotations.report(error);
+        else notice("warning", error.message);
+        autosize();
+        return false;
+      }
       if (saveTimer !== null) window.clearTimeout(saveTimer);
       saveTimer = window.setTimeout(flush, 150);
       autosize();
       if (conversation.messages.length !== previousLength) renderThread();
       else renderControls();
+      return true;
     }
 
     function selectChat(id) {
@@ -1114,7 +1145,7 @@
       if (!persist()) { collection.activeThreadId = previous; renderControls(); return false; }
       scope = { ...scope, threadId: id };
       conversation = activeThread(collection);
-      input.value = conversation.draft;
+      loadDraft(conversation.draft);
       historyOpen = false;
       autosize();
       followingLatest = true;
@@ -1147,7 +1178,7 @@
       }
       scope = { ...scope, threadId: id };
       conversation = activeThread(collection);
-      input.value = "";
+      loadDraft("");
       historyOpen = false;
       autosize();
       followingLatest = true;
@@ -1177,7 +1208,7 @@
       collection = candidate;
       conversation = activeThread(collection);
       scope = { ...scope, threadId: collection.activeThreadId };
-      input.value = conversation.draft;
+      loadDraft(conversation.draft);
       autosize();
       followingLatest = true;
       renderThread(true);
@@ -1390,6 +1421,15 @@
       // Read without persisting: ownership-loss recovery must retain even the
       // pending input, and must know which project this controller still owns.
       getScopedSnapshot: () => ({ scope: { ...scope }, conversation: normalize(collection) }),
+      addAnnotation(item) {
+        refresh();
+        if (destroyed || !annotations || externalBusy && !active) return false;
+        if (!annotations.add(item)) return false;
+        if (!flush()) return false;
+        historyOpen = false;
+        renderControls(); autosize();
+        return true;
+      },
       setExternalBusy(value) { externalBusy = !!value; renderControls(); },
       get busy() { return !!active; },
       destroy() {
@@ -1401,6 +1441,7 @@
         if (layoutFrame !== null) cancelFrame(layoutFrame);
         observer?.disconnect();
         messageTools?.destroy();
+        annotations?.destroy();
         chatMenu.remove();
         for (const remove of listeners) remove();
       },

@@ -2,7 +2,50 @@
 
 UARTDebug targets desktop and laptop browsers. The desktop workspace has four panes: Chat, Project Specification, C Code, and Code Description, in that order. The first visit has no selected project or automatic main.c. New project creates an empty draft.
 
-The Projects card sits to the left of the connection panel and opens the project list, creation, import, export and file actions. It shows the active project's name. The Notifications card shows the latest notification and opens its history. Chat has a shared inner frame around the title and conversation or chat history. The composer sits below the frame. Chat actions use the same capsule as the other workspace panes.
+The Projects card sits immediately after the connection panel and opens the project list, creation, import, export and file actions. It shows the active project's name. The Notifications card shows the latest notification and opens its history. Chat has a shared inner frame around the title and conversation or chat history. The composer sits below the frame. Chat actions use the same capsule as the other workspace panes.
+
+For desktop browser windows narrower than 900 CSS pixels, the connection panel occupies the first header row and the three equally sized action cards share the next row. This keeps their inner padding and labels readable at the cost of one additional header row. Compact mode uses a 64-pixel frame per row; collapsing hides both rows without a remaining row gap.
+
+## Quoting a workspace fragment in chat
+
+The shared annotation component lets the user select text in Specification, Code,
+Description, chat messages or a project/notification dialog and choose **Add to
+chat**. `Ctrl+Shift+Enter` (or `Cmd+Shift+Enter`) adds a valid selection without
+changing its source. Account fields, the composer and other private inputs are
+excluded. CodeMirror selections carry file and line information; native rendered
+text keeps a quoted snapshot. The specification remains a read-only reader.
+
+Each quote becomes a removable composer card with its source and optional
+multiline comment. The main message stays below the cards. Quotes do not send an
+AI request until the user submits. Source buttons reopen the matching source in
+the current project; an unavailable or changed fragment is explained rather than
+silently substituted. A UART source points out that its original session remains
+in the other tab instead of opening an empty terminal in place of the chat.
+
+The existing synchronized conversation `draft` string stores an optional versioned
+annotation envelope, so quotes, comments and the main message share one atomic
+project save. No parallel local-storage draft, legacy canvas annotation, backend
+format or synchronization path is introduced. Chat history decodes a readable
+preview. On submission the envelope is converted into ordinary source-labelled
+Markdown quotations and comments. Neither its JSON nor duplicate metadata enters
+model context. The exact quote remains saved in the user message even if a file
+later changes. Source snapshots use literal fenced blocks so indentation, line
+breaks, Markdown markers and SVG source remain text after sending. A fence is
+longer than any backtick sequence inside its snapshot. Existing retry, editing, branching and export operate on this
+ordinary message content.
+
+Limits are eight quotes, 4 KiB per snapshot, 2 KiB per comment, 10 KiB of combined
+annotation metadata/content and the existing 16 KiB total draft/message ceiling.
+Oversized additions are rejected with an explanation, preserving the prior draft.
+The user can remove a card to free space.
+
+UART TxD/RxD logs stay selectable and scrollable after disconnection while
+connection-dependent controls remain locked. Adding a log quote opens a new AVR
+tab from the explicit click, preserving the original UART connection and output.
+A five-minute, one-use nonce in that new tab's `sessionStorage` transfers the quote;
+the opener is removed. The quote is appended after account hydration to the
+existing chat draft and never submitted automatically. Blocked popups are
+reported without navigating the UART tab away.
 
 ## Canonical project structure
 

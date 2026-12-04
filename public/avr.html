@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="ui-theme.css?v=20261107-chat-sync-v1" />
     <link rel="stylesheet" href="uart.css?v=20261107-chat-sync-v1" />
     <link rel="stylesheet" href="ui-controls.css?v=20261107-chat-sync-v1" />
+    <link rel="stylesheet" href="ui-annotations.css?v=20261204-annotations-v1" />
     <link rel="stylesheet" href="ui-notifications.css?v=20261107-chat-sync-v1" />
     <link
       rel="stylesheet"
@@ -39,18 +40,6 @@
             data-state="expanded"
           >
             <div class="avr-overview-row" data-tooltip-disabled>
-              <div class="avr-overview-viewport" id="avrProjectsViewport">
-                <section class="avr-action-card ui-panel">
-                  <button class="avr-panel-trigger" id="filesOpenBtn" type="button" aria-label="Open projects" aria-describedby="currentProjectCardDetail" aria-haspopup="dialog" aria-controls="filesModal" aria-expanded="false"></button>
-                  <span class="avr-action-title">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM3 8h18" /></svg>
-                    <span>Projects</span>
-                    <svg class="avr-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-                  </span>
-                  <span class="avr-card-detail" id="currentProjectCardDetail" data-current-project></span>
-                </section>
-              </div>
-
               <div class="avr-overview-viewport avr-device-panel-viewport" id="avrDevicePanelViewport">
                 <section class="avr-device-panel avr-target-controls ui-panel" id="avrTargetPanelViewport" aria-label="UPDI connection and project target">
                   <div class="hardware-flow" role="group" aria-label="Connection and device">
@@ -95,6 +84,18 @@
                     </div>
                     <div class="hardware-flow-light" id="hardwareFlowLight" aria-hidden="true"><span class="hardware-flow-beam"></span></div>
                   </div>
+                </section>
+              </div>
+
+              <div class="avr-overview-viewport" id="avrProjectsViewport">
+                <section class="avr-action-card ui-panel">
+                  <button class="avr-panel-trigger" id="filesOpenBtn" type="button" aria-label="Open projects" aria-describedby="currentProjectCardDetail" aria-haspopup="dialog" aria-controls="filesModal" aria-expanded="false"></button>
+                  <span class="avr-action-title">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM3 8h18" /></svg>
+                    <span>Projects</span>
+                    <svg class="avr-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                  </span>
+                  <span class="avr-card-detail" id="currentProjectCardDetail" data-current-project></span>
                 </section>
               </div>
 
@@ -181,7 +182,7 @@
               role="separator"
               tabindex="0"
               aria-label="Resize device panel"
-              aria-controls="avrProjectsViewport avrDevicePanelViewport avrNotificationsViewport avrAccountPanelViewport"
+              aria-controls="avrDevicePanelViewport avrProjectsViewport avrNotificationsViewport avrAccountPanelViewport"
               aria-orientation="horizontal"
               aria-valuemin="0"
               aria-valuemax="112"
@@ -646,6 +647,7 @@ Power supply – <span class="wiring-supply">───────────�
     <script defer src="avr-workspace-layout.js?v=20261107-chat-sync-v1"></script>
     <script defer src="avr-chat-message-tools.js?v=20261107-chat-sync-v1"></script>
     <script defer src="avr-reference-state.js?v=20261201-chat-reference-v1"></script>
+    <script defer src="ui-annotations.js?v=20261204-annotations-v1"></script>
     <script defer src="avr-project-chat.js?v=20261107-chat-sync-v1"></script>
     <script defer src="avr-hardware-flow.js?v=20261107-chat-sync-v1"></script>
     <script

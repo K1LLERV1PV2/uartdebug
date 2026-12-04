@@ -42,7 +42,7 @@
   const WORKSPACE_RESIZER_TOTAL_WIDTH = 42;
   const PROJECT_AI_COLUMN_DEFAULT_WIDTH = 318;
   const DEVICE_PANEL_EXPANDED_HEIGHT = 112;
-  const DEVICE_PANEL_COMPACT_HEIGHT = 54;
+  const DEVICE_PANEL_COMPACT_HEIGHT = 64;
   const DEVICE_PANEL_COLLAPSED_HEIGHT = 0;
   const DEVICE_PANEL_DRAG_THRESHOLD = 48;
   const MINI_PROJECT_IMPORT_EVENT = "ud-avr-mini-project";
@@ -3893,7 +3893,124 @@
       openFiles: openFilesModal,
       confirm: showSiteConfirm,
       notify: options => window.UartDebugNotifications?.notify(options),
+      openAnnotation: revealAnnotationSource,
     });
+    bindWorkspaceAnnotations();
+  }
+
+  function annotationSources() {
+    const context = getProjectChatContext();
+    const linked = getMiniProjectForFile(current)?.project;
+    const projectId = context.instanceId || "draft";
+    const label = name => `${name} · ${context.title}`;
+    const source = (kind, name, file) => () => ({ kind, label: kind === "code" ? name : label(name), projectId, ...(file ? { file } : {}) });
+    const items = [
+      { element: $("projectInstructionDropZone"), source: source("specification", "Specification") },
+      { element: $("editorWorkspace"), editor, source: source("code", `Code · ${linked?.fileNames?.[current] || current}`, current) },
+      { element: $("projectDocumentationPane"), editor: documentationEditor, source: source("description", "Description", linked?.files.guide) },
+      ...Array.from(document.querySelectorAll(".project-chat-message-content"), element => {
+        const article = element.closest("[data-message-id]");
+        return { element, source: () => ({ kind: "chat", label: label(article?.dataset.role === "user" ? "Your message" : "AI response"),
+          projectId, messageId: article?.dataset.messageId || "" }) };
+      }),
+    ];
+    for (const element of document.querySelectorAll('.ui-modal:not([hidden]) .ui-dialog-body, #notificationModal:not([hidden]) .notification-detail-body')) {
+      if (element.closest("#projectAiAccountModal, #siteDialog")) continue;
+      const dialog = element.closest('[role="dialog"]');
+      const name = $(dialog?.getAttribute("aria-labelledby"))?.textContent || "Notifications";
+      items.push({ element, source: source("notification", name) });
+    }
+    return items;
+  }
+
+  function revealAnnotationSource(item) {
+    const context = getProjectChatContext(), source = item.source;
+    const notify = message => window.UartDebugNotifications?.notify({ title: "Annotation", tone: "info", message });
+    if (source.kind === "uart") {
+      notify("The original UART session is still open in its own tab. This message keeps a snapshot of the selected log."); return;
+    }
+    if (source.projectId !== (context.instanceId || "draft")) {
+      notify("This quote belongs to another project. Its saved text is kept in the message."); return;
+    }
+    const index = { specification: 1, code: 2, description: 3, chat: 0 }[source.kind];
+    if (index === undefined) { notify("The original notification may have changed. Its quoted text is kept here."); return; }
+    if (source.kind === "code" && source.file !== current) {
+      if (!Object.hasOwn(files, source.file) || getMiniProjectForFile(source.file)?.instanceId !== context.instanceId) {
+        notify("The original file is no longer available. Its quoted text is kept here."); return;
+      }
+      selectFile(source.file);
+    }
+    if (getWorkspaceWidths()[index] <= WORKSPACE_PANEL_COMPACT_THRESHOLD) {
+      resizeWorkspacePanel(index, [OUTLINER_DEFAULT_WIDTH, PROJECT_AI_COLUMN_DEFAULT_WIDTH, 440, DOCUMENTATION_DEFAULT_WIDTH][index]);
+    }
+    const cm = [null, projectInstructionEditor, editor, documentationEditor][index];
+    if (cm) {
+      const text = cm.getValue();
+      let offset = -1;
+      if (source.fromLine && source.fromLine <= cm.lastLine() + 1) {
+        const start = cm.indexFromPos({ line: source.fromLine - 1, ch: 0 });
+        const candidate = text.indexOf(item.quote, start);
+        if (candidate >= start && candidate <= start + cm.getLine(source.fromLine - 1).length) offset = candidate;
+      }
+      if (offset < 0) offset = text.indexOf(item.quote);
+      if (offset >= 0) {
+        const position = cm.posFromIndex(offset);
+        if (index !== 1) cm.setCursor(position);
+        cm.scrollIntoView(position, 60);
+      }
+      else {
+        if (source.fromLine) cm.scrollIntoView({ line: source.fromLine - 1, ch: 0 }, 60);
+        notify("The exact fragment is no longer found in this source. The original quote is kept in your message.");
+      }
+      if (index === 1) cm.getScrollerElement().focus({ preventScroll: true });
+      else cm.focus();
+    } else if (source.kind === "chat") {
+      const message = Array.from(document.querySelectorAll(".project-chat-message")).find(element => element.dataset.messageId === source.messageId);
+      if (message) message.scrollIntoView({ block: "nearest" });
+      else notify("This message is in another chat or branch. Its quoted text is kept here.");
+    }
+  }
+
+  function bindWorkspaceAnnotations() {
+    const api = window.UartDebugAnnotations;
+    if (!api) return;
+    const notify = error => window.UartDebugNotifications?.notify({ title: "Annotation", tone: "warning", message: error.message });
+    api.createSelection({ document, sources: annotationSources,
+      getScope: () => JSON.stringify([getProjectChatContext().key, getProjectChatContext().threadId]),
+      onError: notify,
+      onAdd: addWorkspaceAnnotation,
+    });
+  }
+
+  function addWorkspaceAnnotation(item) {
+    if (!projectChatController.addAnnotation(item)) return false;
+    for (const id of ["filesModal", "notificationModal"]) {
+      if (!$(id)?.hidden) $(id)?.querySelector(".ui-dialog-close")?.click();
+    }
+    const key = getProjectChatContext().key;
+    const focus = () => { if (getProjectChatContext().key === key) $("projectChatInput")?.focus({ preventScroll: true }); };
+    if (getWorkspaceWidths()[0] <= WORKSPACE_PANEL_COMPACT_THRESHOLD) {
+      getCanvasSplitContainer().addEventListener("workspace-layout-settled", focus, { once: true });
+      resizeWorkspacePanel(0, OUTLINER_DEFAULT_WIDTH);
+    }
+    focus();
+    return true;
+  }
+
+  async function adoptTransferredAnnotation() {
+    const api = window.UartDebugAnnotations;
+    if (!api || !window.location.hash.startsWith("#annotation=")) return;
+    try { await projectAiAccountWorkspacePromise; } catch { /* Report below without modifying a stale workspace. */ }
+    if (projectAiAuthSession?.authenticated && !projectAiAccountSync.ready) {
+      window.UartDebugNotifications?.notify({ title: "Annotation", tone: "warning",
+        message: "Load your account projects before adding the UART quote. Reload this tab to try again; the UART session is still open." });
+      return;
+    }
+    const transferred = api.consume(window);
+    if (transferred && !addWorkspaceAnnotation(transferred)) {
+      window.UartDebugNotifications?.notify({ title: "Annotation", tone: "warning",
+        message: "The UART quote could not be added. Your existing draft and the UART session have been kept." });
+    }
   }
 
   function reportProjectCanvasMessage(kind, message, notificationId = null) {
@@ -8922,7 +9039,7 @@
     projectAiBootComplete = true;
     void fetchProjectAiAuthSession().catch(() => {
       renderProjectAiAuthSession({ mode: "google", configured: false, authenticated: false });
-    });
+    }).then(adoptTransferredAnnotation);
   }
 
   initMiniProjectBridge();

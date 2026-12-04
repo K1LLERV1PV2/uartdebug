@@ -50,7 +50,7 @@ test("standalone inputs share appearance and mouse/keyboard focus across the wor
   await expect(numeric).toBeFocused();
   await expect.poll(() => readControlSurface(numeric)).toEqual(focused);
   await page.locator('label:has(#cycleCheckbox)').click();
-  // UART locks the whole session separately. Probe the input component's
+  // UART locks connection-dependent control groups separately. Probe the input's
   // native disabled state without changing that session behavior.
   await numeric.evaluate(element => { element.disabled = true; });
   await expect(numeric).toBeDisabled();
@@ -307,7 +307,14 @@ async function openConnectedUart(page) {
   await installUartAdapter(page);
   await openControls(page, "/uart.html");
   await page.locator("#connectBtn").click();
-  await expect(page.locator("#uartTxSession")).toHaveAttribute("aria-disabled", "false");
+  for (const controls of await page.locator(
+    ".uart-session .terminal-header, .uart-session .terminal-actions, .uart-session .generator-panel, .uart-session .oscilloscope-container, .uart-session .terminal-input-panel"
+  ).all()) {
+    await expect(controls).toHaveJSProperty("inert", false);
+    await expect(controls).toHaveAttribute("aria-disabled", "false");
+  }
+  await expect(page.locator("#sendBtn")).toBeEnabled();
+  await expect(page.locator("#receiveToggleBtn")).toBeEnabled();
   await expect(page.locator("#terminalInput")).toBeEnabled();
 }
 

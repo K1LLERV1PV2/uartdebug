@@ -207,7 +207,9 @@ test("SSE requests keep the whole-body deadline and reject truncated, malformed 
         else if (kind === "malformed") res.end("data: broken JSON\n\n");
         else res.end("data: " + "x".repeat(2 * 1024 * 1024 + 1) + "\n\n");
       });
-      await assert.rejects(requestOpenAi({ fetchImpl: (_url, init) => fetch(base, init), apiKey: "test-only", timeoutMs: 100,
+      // Only the timeout case tests a short deadline. Parser rejection of a
+      // 2 MiB frame must not race that deadline on a busy CI runner.
+      await assert.rejects(requestOpenAi({ fetchImpl: (_url, init) => fetch(base, init), apiKey: "test-only", timeoutMs: kind === "timeout" ? 100 : 2000,
         requestBody: {}, onMessageDelta() {} }), error => error.code === (kind === "timeout" ? "openai_timeout" : "openai_stream_invalid"));
     });
   }
