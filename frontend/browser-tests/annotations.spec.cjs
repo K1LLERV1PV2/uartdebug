@@ -69,7 +69,12 @@ test("specification selection becomes a persistent quoted draft and sends a read
   await expect(page.getByRole("textbox", { name: "Comment on annotation 1", exact: true })).toHaveValue("Explain this choice.");
   await expect(page.locator("#projectChatInput")).toHaveValue("Keep my request.");
   const before = await page.evaluate(() => window.UartDebugAvrAiWorkspace.getInstruction().markdown);
+  await page.locator("#projectInstructionDropZone .CodeMirror-scroll").evaluate(element => { element.scrollTop = element.scrollHeight; });
   await cards(page).first().locator(".ui-annotation-source").click();
+  await expect.poll(() => fragment.evaluate(element => {
+    const text = element.getBoundingClientRect(), frame = element.closest(".CodeMirror-scroll").getBoundingClientRect();
+    return text.top >= frame.top && text.bottom <= frame.bottom;
+  })).toBe(true);
   await page.keyboard.type("must not edit the specification");
   expect(await page.evaluate(() => window.UartDebugAvrAiWorkspace.getInstruction().markdown)).toBe(before);
   await page.locator("#projectChatSendBtn").click();
