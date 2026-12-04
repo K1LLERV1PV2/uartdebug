@@ -112,13 +112,14 @@ main,
   --hardware-control-height: 76px;
 }
 .avr-overview-row {
+  --avr-hardware-track-min: calc(4 * var(--hardware-control-width) + 36px + 2 * var(--hardware-panel-padding) + 2px);
   --avr-card-inset: 16px;
   --avr-card-gap: 8px;
   --avr-card-title-height: 20px;
   --avr-card-detail-height: 28px;
   --avr-card-row-gap: 8px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(calc(4 * var(--hardware-control-width) + 36px + 2 * var(--hardware-panel-padding) + 2px), 4fr) repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(var(--avr-hardware-track-min), 4fr) repeat(3, minmax(0, 1fr));
   gap: var(--avr-control-gap);
   min-width: 0;
 }
@@ -513,19 +514,22 @@ main,
   .avr-action-title .avr-card-chevron { display: none; }
 }
 @media (max-width: 1150px) {
-  .avr-overview-row { --avr-card-inset: 6px; --avr-card-gap: 6px; }
+  .avr-overview-row { --avr-card-gap: 6px; }
   :is(.avr-action-card, .avr-account-panel) { font-size: 12px; }
   .avr-card-detail { font-size: 12px; }
 }
 @media (max-width: 1000px) {
+  .avr-overview-row {
+    --avr-card-gap: 4px;
+    grid-template-columns: var(--avr-hardware-track-min) repeat(3, minmax(0, 1fr));
+  }
+  .avr-action-title svg { width: 16px; height: 16px; }
   .hardware-step .custom-select-trigger { --custom-select-trigger-padding: 4px 13px; --custom-select-arrow-inset: 5px; }
   .detect-chip-label { padding-inline: 4px; font-size: 12px; }
 }
-@media (max-width: 800px) {
-  .avr-overview-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .avr-device-section { --hardware-panel-padding: 6px; }
-  .hardware-flow { gap: 4px; }
-  .avr-device-panel.avr-target-controls { justify-content: center; }
+@media (max-width: 899px) {
+  .avr-overview-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .avr-device-panel-viewport { grid-column: 1 / -1; }
   .avr-device-section[data-state="collapsed"] .avr-overview-row { row-gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

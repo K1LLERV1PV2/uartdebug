@@ -229,3 +229,45 @@ test("successful UART connection and disconnection notify without injecting log 
   assert.equal(document.querySelectorAll(".terminal-line").length, 0);
   assert.equal(closes, 1);
 });
+
+
+test("disconnected UART retains selectable output while mouse and keyboard control groups stay locked", () => {
+  const { context, document } = loadTerminal({});
+  const sent = document.getElementById("terminalSent");
+  const received = document.getElementById("terminalReceived");
+  context.addToTerminal("sent", "Saved TX bytes", sent);
+  context.addToTerminal("received", "Saved RX bytes", received);
+  context.updateConnectionStatus(false);
+
+  const groups = [...document.querySelectorAll(
+    ".uart-session .terminal-header, .uart-session .terminal-actions, .uart-session .generator-panel, .uart-session .oscilloscope-container, .uart-session .terminal-input-panel"
+  )];
+  assert.equal(groups.length, 7, "both terminals and every connection-dependent control group are covered");
+  for (const output of [sent, received]) {
+    assert.equal(output.getAttribute("tabindex"), "0");
+    for (let node = output; node; node = node.parentElement) {
+      assert.notEqual(node.inert, true, "read-only logs must remain accessible through every ancestor");
+      assert.notEqual(node.getAttribute("aria-disabled"), "true");
+    }
+  }
+  for (const controls of groups) {
+    assert.equal(controls.inert, true, "inert blocks keyboard as well as pointer interaction");
+    assert.equal(controls.getAttribute("aria-disabled"), "true");
+  }
+  for (const id of ["sendBtn", "receiveToggleBtn", "cycleCheckbox", "loopIntervalInput", "terminalInput"]) {
+    assert.equal(document.getElementById(id).disabled, true, `${id} keeps its disconnected disabled state`);
+  }
+  assert.match(sent.textContent, /Saved TX bytes/);
+  assert.match(received.textContent, /Saved RX bytes/);
+
+  vm.runInContext("port = {}; updateConnectionStatus(true);", context);
+  for (const controls of groups) {
+    assert.equal(controls.inert, false, "reconnecting restores every previously locked control group");
+    assert.equal(controls.getAttribute("aria-disabled"), "false");
+  }
+  for (const id of ["sendBtn", "receiveToggleBtn", "cycleCheckbox", "loopIntervalInput", "terminalInput"]) {
+    assert.equal(document.getElementById(id).disabled, false, `${id} regains its connected availability`);
+  }
+  assert.match(sent.textContent, /Saved TX bytes/);
+  assert.match(received.textContent, /Saved RX bytes/);
+});

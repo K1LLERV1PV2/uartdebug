@@ -53,7 +53,7 @@ test("reduced motion changes the device panel without leftover control animation
   await page.goto("/avr", { waitUntil: "load" });
   await page.waitForFunction(() => window.UartDebugAvrAiWorkspace);
   await page.locator("#devicePanelToggle").focus();
-  for (const [key, state, height] of [["ArrowUp", "compact", 54], ["Home", "collapsed", 0], ["End", "expanded", 112]]) {
+  for (const [key, state, height] of [["ArrowUp", "compact", 64], ["Home", "collapsed", 0], ["End", "expanded", 112]]) {
     await page.keyboard.press(key);
     await expect(page.locator("#avrDeviceSection")).toHaveAttribute("data-state", state);
     await expect(page.locator("#avrDevicePanelViewport")).toHaveJSProperty("clientHeight", height);

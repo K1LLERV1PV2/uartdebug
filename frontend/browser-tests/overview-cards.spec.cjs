@@ -76,7 +76,7 @@ for (const signedIn of [false, true]) {
     await page.evaluate(() => document.fonts.ready);
     const section = page.locator("#avrDeviceSection");
     const handle = page.locator("#devicePanelToggle");
-    for (const width of [1920, 1543, 900]) {
+    for (const width of [1920, 1543, 1024, 900, 899, 820]) {
       await page.setViewportSize({ width, height: 884 });
       for (const [key, state] of [["End", "expanded"], ["ArrowUp", "compact"]]) {
         await handle.focus();
@@ -90,10 +90,18 @@ for (const signedIn of [false, true]) {
           const lines = Array.from(range.getClientRects());
           const card = title.closest(".ui-panel").getBoundingClientRect();
           const labelBox = label.getBoundingClientRect();
+          const titleBox = title.getBoundingClientRect();
           return { firstTop: lines[0].top, leftInset: labelBox.left - card.left, width: card.width, height: card.height, lines: lines.length,
+            contentInset: titleBox.left - card.left, topInset: titleBox.top - card.top, titleFits: title.scrollWidth <= title.clientWidth,
             fullLabelVisible: lines.every(line => line.right <= labelBox.right + 1 && line.bottom <= card.bottom) };
         }));
         expect(cards).toHaveLength(3);
+        for (const card of cards) {
+          expect(card.contentInset, "narrow cards retain usable inner side padding").toBeGreaterThanOrEqual(12);
+          expect(card.topInset, "compact cards leave breathing room above the title").toBeGreaterThanOrEqual(8);
+        }
+        expect(cards[0].titleFits, "Projects remains readable inside its padded card").toBe(true);
+        expect(cards[1].titleFits, "Notifications remains readable inside its padded card").toBe(true);
         for (const card of cards.slice(1)) {
           expect(card.firstTop).toBeCloseTo(cards[0].firstTop, 0);
           expect(card.leftInset).toBeCloseTo(cards[0].leftInset, 0);
@@ -102,7 +110,7 @@ for (const signedIn of [false, true]) {
         }
         if (!signedIn) {
           expect(cards[2].fullLabelVisible).toBe(true);
-          expect(cards[2].lines).toBeLessThanOrEqual(width === 900 ? 2 : 1);
+          expect(cards[2].lines).toBeLessThanOrEqual(width <= 1024 ? 2 : 1);
         }
         if (signedIn) await expect(page.locator("#projectAiBudgetValue")).toHaveText("Unlimited");
         if (width !== 1920) await page.locator(".avr-overview-row").screenshot({ path: testInfo.outputPath(`${width}-${state}.png`) });
@@ -110,3 +118,47 @@ for (const signedIn of [false, true]) {
     }
   });
 }
+
+
+test("narrow desktop headers keep hardware above three readable cards and collapse both rows", async ({ page }) => {
+  for (const width of [899, 820, 800]) {
+    await page.setViewportSize({ width, height: 884 });
+    await page.goto("/avr");
+    await page.waitForFunction(() => window.UartDebugAvrAiWorkspace);
+    const handle = page.locator("#devicePanelToggle");
+    let previousControls = null;
+    for (const [key, state, height] of [["End", "expanded", 112], ["ArrowUp", "compact", 64], ["Home", "collapsed", 0]]) {
+      await handle.focus();
+      await page.keyboard.press(key);
+      await expect(page.locator("#avrDeviceSection")).toHaveAttribute("data-state", state);
+      await expect(page.locator("#avrDeviceSection")).not.toHaveClass(/is-device-panel-transitioning/);
+      const geometry = await page.evaluate(() => {
+        const rect = element => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return { row: rect(document.querySelector(".avr-overview-row")),
+          panels: [...document.querySelectorAll(".avr-overview-viewport")].map(rect),
+          controls: [...document.querySelectorAll(".hardware-step")].map(rect),
+          overflow: document.documentElement.scrollWidth > innerWidth };
+      });
+      const [hardware, ...cards] = geometry.panels;
+      expect(geometry.overflow).toBe(false);
+      if (height) expect(hardware.width).toBeCloseTo(geometry.row.width, 1);
+      expect(geometry.row.height).toBeCloseTo(height ? height * 2 + 8 : 0, 1);
+      for (const [index, card] of cards.entries()) {
+        expect(card.height).toBe(height);
+        expect(card.width).toBeCloseTo(cards[0].width, 1);
+        expect(card.y).toBeCloseTo(hardware.y + hardware.height + (height ? 8 : 0), 1);
+        if (height && index) expect(card.x - cards[index - 1].x - cards[index - 1].width).toBeCloseTo(8, 1);
+      }
+      if (height) {
+        for (const control of geometry.controls) expect(control.width).toBeGreaterThanOrEqual(100);
+        if (previousControls) for (const [index, control] of geometry.controls.entries()) {
+          expect(control.width, "hardware widths remain unchanged when the header compacts").toBeCloseTo(previousControls[index].width, 1);
+        }
+        previousControls = geometry.controls;
+      }
+    }
+  }
+});

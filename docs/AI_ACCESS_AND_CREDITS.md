@@ -261,6 +261,10 @@ available for historical records; existing balances and ledger entries are not r
 
 ## Proposed 2:1:1 token fund
 
+The concrete proposed purchase/subscription lifecycle and spending controls are
+described in [PAYMENTS_DESIGN.md](PAYMENTS_DESIGN.md). That proposal does not enable
+payments or change the current free-access policy.
+
 If paid access is introduced, split **net receipts** into four equal shares:
 
 - two shares (50%) fund the buyer's paid AI balance;

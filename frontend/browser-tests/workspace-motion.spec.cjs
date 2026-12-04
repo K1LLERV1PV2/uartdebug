@@ -558,11 +558,11 @@ for (const width of [900, 1024, 1543, 1920]) {
         expect(geometry.row.x, "the header must share the workspace's left edge").toBeCloseTo(geometry.workspace.x, 1);
         expect(geometry.row.x + geometry.row.width, "the header must share the workspace's right edge")
           .toBeCloseTo(geometry.workspace.x + geometry.workspace.width, 1);
-        expect(geometry.actions[0].x).toBeCloseTo(geometry.row.x, 1);
+        expect(hardware.x).toBeCloseTo(geometry.row.x, 1);
         expect(account.x + account.width).toBeCloseTo(geometry.workspace.x + geometry.workspace.width, 1);
         expect(panel.x).toBeCloseTo(hardware.x, 1);
         expect(panel.width).toBeCloseTo(hardware.width, 1);
-        expect(actionPanel.x - hardware.x - hardware.width, "hardware and actions keep the shared panel gap").toBeCloseTo(8, 1);
+        expect(geometry.actions[0].x - hardware.x - hardware.width, "hardware and Projects keep the shared panel gap").toBeCloseTo(8, 1);
         expect(account.x - actionPanel.x - actionPanel.width, "actions and account keep the shared panel gap").toBeCloseTo(8, 1);
         expect(hardware.width, "the hardware flow needs the main share of the header").toBeGreaterThan(account.width);
         expect(geometry.overflow, "desktop resizing must not introduce page overflow").toBe(false);
@@ -588,7 +588,7 @@ for (const width of [900, 1024, 1543, 1920]) {
         expect(originalButton.height).toBe(state === "expanded" ? 76 : 36);
         for (const action of geometry.actions) {
           expect(action.width, "each card matches the neighboring account panel").toBeCloseTo(account.width, 1);
-          expect(action.height).toBeCloseTo(state === "expanded" ? 112 : 54, 1);
+          expect(action.height).toBeCloseTo(state === "expanded" ? 112 : 64, 1);
           expect(action.y).toBeCloseTo(actionPanel.y, 1);
           expect(action.trigger.x).toBeGreaterThanOrEqual(action.x);
           expect(action.trigger.y).toBeGreaterThanOrEqual(action.y);
@@ -605,8 +605,8 @@ for (const width of [900, 1024, 1543, 1920]) {
             .toBeGreaterThanOrEqual(8);
         }
         const [projects, notifications] = geometry.actions;
-        expect(hardware.x - projects.x - projects.width).toBeCloseTo(8, 1);
-        expect(notifications.x - hardware.x - hardware.width).toBeCloseTo(8, 1);
+        expect(projects.x - hardware.x - hardware.width).toBeCloseTo(8, 1);
+        expect(notifications.x - projects.x - projects.width).toBeCloseTo(8, 1);
         for (const [index, left] of controls.entries()) for (const right of controls.slice(index + 1)) {
           const overlap = Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x) > 0.5 &&
             Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y) > 0.5;

@@ -695,8 +695,16 @@ function setUartSessionLocked(locked) {
   if (!uartSessions || uartSessions.length === 0) return;
   uartSessions.forEach((session) => {
     session.classList.toggle("is-locked", !!locked);
-    session.setAttribute("aria-disabled", locked ? "true" : "false");
-    session.inert = !!locked;
+    // Retained TX/RX output stays readable and selectable after disconnect.
+    // Only controls that belonged to the locked session become inert.
+    session.inert = false;
+    session.removeAttribute("aria-disabled");
+    session.querySelectorAll(
+      ".terminal-header, .terminal-actions, .generator-panel, .oscilloscope-container, .terminal-input-panel"
+    ).forEach((controls) => {
+      controls.inert = !!locked;
+      controls.setAttribute("aria-disabled", locked ? "true" : "false");
+    });
   });
 }
 

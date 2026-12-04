@@ -2776,7 +2776,7 @@ test("separates the ordered hardware controls from project and notification card
     assert.ok(document.getElementById("avrAccountPanelViewport").contains(document.getElementById(id)));
   }
   assert.deepEqual(Array.from(document.querySelector(".avr-overview-row").children, el => el.id),
-    ["avrProjectsViewport", "avrDevicePanelViewport", "avrNotificationsViewport", "avrAccountPanelViewport"]);
+    ["avrDevicePanelViewport", "avrProjectsViewport", "avrNotificationsViewport", "avrAccountPanelViewport"]);
   assert.equal(document.querySelectorAll(".avr-overview-row > .avr-overview-viewport").length, 4);
   assert.equal(document.querySelector("#projectCanvasForm select"), null);
   assert.equal(document.getElementById("moreOptionsBtn"), null);
@@ -3897,7 +3897,7 @@ test("device-panel snap animates its three viewports and inherits target visibil
   hooks.setDevicePanelState("compact", { persist: false });
   assert.ok(section.classList.contains("is-device-panel-transitioning"));
   assert.deepEqual(animations.map(animation => animation.id), panels.map(panel => panel.id));
-  assert.ok(animations.every(animation => animation.options.duration === 320 && animation.frames.at(-1).height === "54px"));
+  assert.ok(animations.every(animation => animation.options.duration === 320 && animation.frames.at(-1).height === "64px"));
   hooks.setDevicePanelState("compact", { persist: true, animate: false });
   assert.ok(section.classList.contains("is-device-panel-transitioning"));
   assert.equal(timers.size, 1);
@@ -4102,12 +4102,12 @@ test("uses a full-width three-stage draggable device-panel separator", () => {
   );
   assert.match(source, /const states = \["collapsed", "compact", "expanded"\]/);
   assert.match(source, /DEVICE_PANEL_EXPANDED_HEIGHT\s*=\s*112/);
-  assert.match(source, /DEVICE_PANEL_COMPACT_HEIGHT\s*=\s*54/);
+  assert.match(source, /DEVICE_PANEL_COMPACT_HEIGHT\s*=\s*64/);
   assert.match(source, /DEVICE_PANEL_COLLAPSED_HEIGHT\s*=\s*0/);
   assert.match(source, /DEVICE_PANEL_DRAG_THRESHOLD\s*=\s*48/);
   assert.match(source, /function getAdjacentDevicePanelState\(state, direction\)/);
   assert.match(source, /window\.UartDebugControls\.bindPanelResizer\(handle/);
-  assert.match(html, /aria-controls="avrProjectsViewport avrDevicePanelViewport avrNotificationsViewport avrAccountPanelViewport"/);
+  assert.match(html, /aria-controls="avrDevicePanelViewport avrProjectsViewport avrNotificationsViewport avrAccountPanelViewport"/);
   assert.doesNotMatch(css, /\.avr-target-panel-viewport/);
   assert.match(source, /if \(collapsed\) panel\.setAttribute\("inert", ""\)/);
   assert.match(source, /restoreDevicePanelState\(\)/);
