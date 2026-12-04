@@ -3945,13 +3945,25 @@
     }
     const cm = [null, projectInstructionEditor, editor, documentationEditor][index];
     if (cm) {
-      const offset = cm.getValue().indexOf(item.quote);
-      if (offset >= 0) cm.scrollIntoView(cm.posFromIndex(offset), 60);
+      const text = cm.getValue();
+      let offset = -1;
+      if (source.fromLine && source.fromLine <= cm.lastLine() + 1) {
+        const start = cm.indexFromPos({ line: source.fromLine - 1, ch: 0 });
+        const candidate = text.indexOf(item.quote, start);
+        if (candidate >= start && candidate <= start + cm.getLine(source.fromLine - 1).length) offset = candidate;
+      }
+      if (offset < 0) offset = text.indexOf(item.quote);
+      if (offset >= 0) {
+        const position = cm.posFromIndex(offset);
+        if (index !== 1) cm.setCursor(position);
+        cm.scrollIntoView(position, 60);
+      }
       else {
         if (source.fromLine) cm.scrollIntoView({ line: source.fromLine - 1, ch: 0 }, 60);
         notify("The exact fragment is no longer found in this source. The original quote is kept in your message.");
       }
-      (index === 1 ? cm.getScrollerElement() : cm.getInputField()).focus({ preventScroll: true });
+      if (index === 1) cm.getScrollerElement().focus({ preventScroll: true });
+      else cm.focus();
     } else if (source.kind === "chat") {
       const message = Array.from(document.querySelectorAll(".project-chat-message")).find(element => element.dataset.messageId === source.messageId);
       if (message) message.scrollIntoView({ block: "nearest" });

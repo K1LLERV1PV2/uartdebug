@@ -228,3 +228,26 @@ test("sent code and Markdown snapshots retain literal newlines, indentation, mar
   expect(received[0].message).toContain("> ````text\n> # Heading");
   await page.screenshot({ path: info.outputPath("annotation-literal-after.png") });
 });
+
+test("Go to source uses the captured line when the same code fragment occurs twice", async ({ page }) => {
+  await open(page);
+  await page.locator("#editorHost .CodeMirror").evaluate(element => {
+    const cm = element.CodeMirror;
+    cm.setValue(Array.from({ length: 90 }, (_, index) => [5, 70].includes(index) ? "return 0;" : `// Source line ${index + 1}`).join("\n"));
+    cm.focus(); cm.setSelection({ line: 70, ch: 0 }, { line: 70, ch: 9 });
+    element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+  await add(page);
+  await expect(cards(page).first().locator(".ui-annotation-source")).toContainText("lines 71–71");
+  await page.locator("#editorHost .CodeMirror").evaluate(element => {
+    element.CodeMirror.setCursor({ line: 0, ch: 0 }); element.CodeMirror.scrollTo(null, 0);
+  });
+  await page.locator("#projectChatInput").focus();
+  await cards(page).first().locator(".ui-annotation-source").click();
+  await expect.poll(() => page.locator("#editorHost .CodeMirror").evaluate(element => element.CodeMirror.getCursor().line)).toBe(70);
+  await expect.poll(() => page.locator("#editorHost .CodeMirror").evaluate(element => {
+    const cm = element.CodeMirror, line = cm.charCoords({ line: 70, ch: 0 }, "window");
+    const frame = cm.getScrollerElement().getBoundingClientRect();
+    return line.top >= frame.top && line.bottom <= frame.bottom;
+  })).toBe(true);
+});
