@@ -87,6 +87,8 @@ test("STM accepts raw bytes, replies with OK and shows only the payload and its 
   }
   assert.match(report, new RegExp(`\\b${Buffer.byteLength(text)} bytes\\b`));
   assert.match(report, /00 ff 01/i);
+  assert.match(report, /binary data, see HEX/);
+  assert.doesNotMatch(report, /\ufffd/);
   assert.match(report, /\b0 bytes\b/);
   assert.doesNotMatch(report, /hidden-field|203\.0\.113\.1/);
   assert.ok(!report.includes(f.writeKey) && !report.includes(f.readKey));
