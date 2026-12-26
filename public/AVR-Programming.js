@@ -8954,8 +8954,8 @@
     const resp = result.response;
     if (!resp.ok) {
       if (resp.status === 413) {
-        reportCompilerStatus("The compile request exceeds the 1 MiB upload limit.", {
-          details: "Compilation did not start. The upload includes all source files, headers and request data." });
+        reportCompilerStatus("1 MiB upload limit exceeded.", {
+          details: "The server rejected the upload before running XC8. The limit includes source files, headers and request data." });
         return markCompileFailed();
       }
       const rawText = result.rawText;
