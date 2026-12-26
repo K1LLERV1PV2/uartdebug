@@ -43,12 +43,10 @@ const ALLOWED_ORIGINS = new Set(
 );
 // Keep this literal for the deployment health-check extractor. Runtime use is
 // guarded against the shared contract constant below.
-const COMPILE_SERVER_VERSION = "20261105-sandbox-v1";
+const COMPILE_SERVER_VERSION = "20261226-source-v1";
 if (COMPILE_SERVER_VERSION !== AVR_COMPILE_SERVER_VERSION) {
   throw new Error("AVR compiler contract version mismatch.");
 }
-const MAX_CODE_SIZE = 64 * 1024;
-const MAX_PROJECT_SIZE = 512 * 1024;
 const MAX_PROJECT_FILES = 64;
 const COMPILE_RATE_LIMIT_WINDOW_MS = readBoundedInteger(
   process.env.COMPILE_RATE_LIMIT_WINDOW_MS,
@@ -223,6 +221,7 @@ app.use(
   compileGlobalRateLimiter
 );
 
+// Bound the upload as a whole. XC8 checks program memory for the target at link time.
 app.use(express.json({ limit: "1mb" }));
 
 app.use((err, req, res, next) => {
@@ -487,29 +486,22 @@ function assertSafeProjectSource(fileName, content) {
 
 function normalizeProjectFiles(rawFiles, entryName, entryCode) {
   const projectFiles = new Map();
-  let totalSize = 0;
 
   const addFile = (rawName, rawContent) => {
     const safeName = normalizeProjectFileName(rawName);
     if (!safeName || projectFiles.has(safeName)) return;
 
-    const content = String(rawContent || "").replace(/\r\n/g, "\n");
-    if (content.length > MAX_CODE_SIZE) {
-      throw new Error(`File "${safeName}" is too large.`);
-    }
-    assertSafeProjectSource(safeName, content);
-
-    totalSize += content.length;
-    if (totalSize > MAX_PROJECT_SIZE) {
-      throw new Error("Project is too large.");
-    }
     if (projectFiles.size >= MAX_PROJECT_FILES) {
       throw new Error("Project has too many files.");
     }
 
+    const content = String(rawContent || "").replace(/\r\n/g, "\n");
+    assertSafeProjectSource(safeName, content);
     projectFiles.set(safeName, content);
   };
 
+  // Older clients also include the entry in project_files. The code field takes precedence.
+  addFile(entryName, entryCode);
   if (rawFiles && typeof rawFiles === "object") {
     if (Array.isArray(rawFiles)) {
       for (const item of rawFiles) {
@@ -523,25 +515,6 @@ function normalizeProjectFiles(rawFiles, entryName, entryCode) {
     }
   }
 
-  const normalizedEntryCode = String(entryCode || "").replace(/\r\n/g, "\n");
-  assertSafeProjectSource(entryName, normalizedEntryCode);
-  const previousEntryCode = projectFiles.get(entryName);
-  if (previousEntryCode == null) {
-    totalSize += normalizedEntryCode.length;
-    if (totalSize > MAX_PROJECT_SIZE) {
-      throw new Error("Project is too large.");
-    }
-    if (projectFiles.size >= MAX_PROJECT_FILES) {
-      throw new Error("Project has too many files.");
-    }
-  } else {
-    totalSize += normalizedEntryCode.length - previousEntryCode.length;
-    if (totalSize > MAX_PROJECT_SIZE) {
-      throw new Error("Project is too large.");
-    }
-  }
-
-  projectFiles.set(entryName, normalizedEntryCode);
   return projectFiles;
 }
 
@@ -635,14 +608,6 @@ async function handleCompileRequest(req, res) {
         stderr: 'Missing "code".',
       }));
     }
-    if (code.length > MAX_CODE_SIZE) {
-      return res.status(413).json(createCompileEnvelope({
-        ok: false,
-        stage: "request",
-        stderr: "Code too large.",
-      }));
-    }
-
     const safeName = normalizeProjectFileName(filename) || "main.c";
 
     const MCU = normalizeMcu(mcu);

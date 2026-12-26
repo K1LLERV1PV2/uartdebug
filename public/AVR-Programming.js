@@ -8915,7 +8915,7 @@
     const payload = {
       filename: compileFileName,
       code: sourceText,
-      project_files: compileSnapshot.projectFiles,
+      project_files: compileSnapshot.projectFiles.filter(file => file.name !== compileFileName),
       mcu: selectedMcu,
       optimize: optEl && optEl.value ? optEl.value.trim() : "O1",
     };
@@ -8953,6 +8953,11 @@
     if (discardChangedBuild()) return false;
     const resp = result.response;
     if (!resp.ok) {
+      if (resp.status === 413) {
+        reportCompilerStatus("1 MiB upload limit exceeded.", {
+          details: "The server rejected the upload before running XC8. The limit includes source files, headers and request data." });
+        return markCompileFailed();
+      }
       const rawText = result.rawText;
       let errorData = null;
       try {

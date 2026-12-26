@@ -75,6 +75,18 @@ for (const endpoint of endpoints) {
   });
 }
 
+test("AI verification sends the entry source only once to the compiler", async () => {
+  const verify = endpoints.find(endpoint => endpoint.name === "compiler verification");
+  let payload;
+  await verify.run(async (_url, options) => {
+    payload = JSON.parse(options.body);
+    return { ok: true, status: 200, json: async () => verify.valid };
+  }, 1000);
+  assert.equal(payload.filename, generated.source.name);
+  assert.equal(payload.code, generated.source.content);
+  assert.equal(payload.project_files, undefined);
+});
+
 test("runtime requests retain successful and malformed JSON contracts and clear completed deadlines", async () => {
   for (const endpoint of endpoints) {
     let signal;

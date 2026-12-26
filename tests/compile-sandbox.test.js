@@ -134,13 +134,15 @@ test("generated C validation preserves leading blank lines without quadratic dir
   assert.ok(performance.now() - started < 1500, "source identity and include searches must stay bounded");
 });
 
-test("the public compiler rejects obfuscated host includes before invoking any tool", async t => {
+async function startCompilerForValidation(t) {
   const reserve = net.createServer();
   await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
   const port = reserve.address().port;
   await new Promise(resolve => reserve.close(resolve));
   const child = spawn(process.execPath, [path.join(__dirname, "../backend/compile-server.js")], {
-    env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), COMPILE_RATE_LIMIT_MAX_PER_CLIENT: "100" }, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), COMPILE_RATE_LIMIT_MAX_PER_CLIENT: "100",
+      XC8_DFP: path.join(__dirname, "missing-test-device-pack") },
+    stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(() => { if (!child.killed) child.kill(); });
   await new Promise((resolve, reject) => {
@@ -149,13 +151,41 @@ test("the public compiler rejects obfuscated host includes before invoking any t
     child.stdout.on("data", chunk => { output += chunk; if (output.includes("listening on")) { clearTimeout(timer); resolve(); } });
     child.once("exit", () => { clearTimeout(timer); reject(new Error("Compiler test server exited")); });
   });
+  return (code, project_files) => fetch(`http://127.0.0.1:${port}/api/avr/compile`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: "main.c", code, mcu: "attiny1624", project_files }),
+  });
+}
+
+test("compiler validates large sources within the upload budget without treating text as flash", async t => {
+  const post = await startCompilerForValidation(t);
+  const code = "/*" + "я".repeat(67_000) + '*/\n#include "board.h"\nint main(void) { return VALUE; }';
+  const header = { name: "board.h", content: "/*" + "x".repeat(480 * 1024) + "*/\n#define VALUE 0" };
+  const entry = { name: "main.c", content: code };
+  const extra = Array.from({ length: 63 }, (_, i) => ({ name: `f${i}.h`, content: "" }));
+  // A deliberately missing device pack stops valid requests at the sandbox, before running XC8.
+  for (const files of [[header], [entry, header], { "board.h": header.content }, [entry, header, ...extra.slice(1)]]) {
+    const response = await post(code, files);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "compiler_isolation_unavailable");
+  }
+
+  const tooMany = await post(code, [header, ...extra]);
+  assert.equal(tooMany.status, 400);
+  assert.match((await tooMany.json()).stderr, /too many files/);
+  const tooLarge = await post("x".repeat(1024 * 1024));
+  assert.equal(tooLarge.status, 413);
+  assert.equal((await tooLarge.json()).stderr, "Request body is too large.");
+});
+
+test("the public compiler rejects obfuscated host includes before invoking any tool", async t => {
+  const post = await startCompilerForValidation(t);
   for (const code of [
     '#include "/audit-probe"', '#/**/include "/audit-probe"', '#include/**/"/audit-probe"',
     '#inc\\\nlude "/audit-probe"', '%:include "/audit-probe"', '#define P "/audit-probe"\n#include P',
     '__asm__(".incbin \\\"/audit-probe\\\"");', '__asm__(".in" "cbin \\\"/audit-probe\\\"");',
   ]) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/avr/compile`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: "main.c", code: code + "\nint main(void){return 0;}", mcu: "attiny1624" }) });
+    const response = await post(code + "\nint main(void){return 0;}");
     const body = await response.json();
     assert.equal(response.status, 400);
     assert.equal(body.stage, "project");

@@ -2964,8 +2964,20 @@ test("compiler results use the exact requested snapshot and reject source, heade
       assert.match(hooks.notifications().at(-1).message, /project changed/i);
     } else {
       assert.equal(artifact.sourceText, payload.code);
-      assert.deepEqual(JSON.parse(artifact.sourceKey), { mcu: payload.mcu, projectFiles: payload.project_files });
+      assert.deepEqual(payload.project_files, [{ name: "board.h", content: "#define VALUE 0" }]);
+      assert.deepEqual(JSON.parse(artifact.sourceKey), {
+        mcu: payload.mcu, projectFiles: [{ name: payload.filename, content: payload.code }, ...payload.project_files],
+      });
     }
+  }
+});
+
+test("compile upload rejection is distinct from exceeding chip flash or a transient server error", async () => {
+  for (const body of ["<html>413</html>", '{"stage":"request","stderr":"Request body is too large."}']) {
+    const { hooks } = pendingCompileFixture(async () => ({ ok: false, status: 413, text: async () => body }));
+    assert.equal(await hooks.compileCurrentFile(), false);
+    assert.match(hooks.notifications().at(-1).message, /1 MiB upload limit/);
+    assert.equal(hooks.getHexArtifactForFile("main.c"), null);
   }
 });
 
