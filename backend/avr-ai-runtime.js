@@ -232,7 +232,6 @@ async function verifyGeneratedProjectCompilation({
       body: JSON.stringify({
         filename: generated.source.name,
         code: generated.source.content,
-        project_files: [generated.source],
         mcu,
         optimize: "O1",
       }),

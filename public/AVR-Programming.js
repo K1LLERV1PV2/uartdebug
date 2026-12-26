@@ -8915,7 +8915,7 @@
     const payload = {
       filename: compileFileName,
       code: sourceText,
-      project_files: compileSnapshot.projectFiles,
+      project_files: compileSnapshot.projectFiles.filter(file => file.name !== compileFileName),
       mcu: selectedMcu,
       optimize: optEl && optEl.value ? optEl.value.trim() : "O1",
     };
@@ -8953,6 +8953,11 @@
     if (discardChangedBuild()) return false;
     const resp = result.response;
     if (!resp.ok) {
+      if (resp.status === 413) {
+        reportCompilerStatus("The compile request exceeds the 1 MiB upload limit.", {
+          details: "Compilation did not start. The upload includes all source files, headers and request data." });
+        return markCompileFailed();
+      }
       const rawText = result.rawText;
       let errorData = null;
       try {

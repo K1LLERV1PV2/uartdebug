@@ -75,6 +75,18 @@ function loadRuntime({ serial, bridge = {}, exposeActions = false } = {}) {
   };
 }
 
+test("HEX limits follow the highest programmed address for auto and selected chips", () => {
+  const { document, runtime } = loadRuntime();
+  const select = document.getElementById("mcuSelect");
+  const load = record => runtime.loadHexFile(record + "\n:00000001FF", "boundary.hex");
+  select.value = "auto";
+  assert.doesNotThrow(() => load(":017FFF000081")); // 0x7fff, the last byte of 32 KiB
+  assert.throws(() => load(":01800000007F"), /largest supported.*32768/);
+  select.value = "attiny1624";
+  assert.doesNotThrow(() => load(":013FFF0000C1"));
+  assert.throws(() => load(":0140000000BF"), /ATtiny1624.*16384/);
+});
+
 function createUpdiSerialMock(deviceId = 0x1e942a) {
   const listeners = new Map();
   const mock = { failWrites: false, opened: 0, closed: 0, memoryWrites: 0 };
